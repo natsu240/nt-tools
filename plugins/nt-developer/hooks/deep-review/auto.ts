@@ -14,7 +14,7 @@ export const CLAIM_TTL_MS = 2 * 60 * 60 * 1000
 /** 実行中の印を読み直す間隔。 */
 const CLAIM_WATCH_SECONDS = 30
 
-const DISCORD_LIMIT = 1900
+const NOTIFY_LIMIT = 1900
 
 /** 中止・失敗の通知の文頭。 */
 const FAILURE_MARK = '🚫'
@@ -129,7 +129,7 @@ const QUIET_WARNINGS = [SKIPPED_SPEC_WARNING, APP_STOP_WARNING]
 
 const WARNING_LINE_LIMIT = 300
 
-/** Discord に投稿する本文を、記録の最新の回から作る。中止・失敗も通知する警告も無い回は空文字を返す。 */
+/** bot に送る本文を、記録の最新の回から作る。中止・失敗も通知する警告も無い回は空文字を返す。 */
 export function notificationText(repo: string, pr: RequestedPr, record: ReviewRecord, path: string): string {
   const last = record.runs.at(-1)
   const header = `${repo} PR #${pr.number} ${pr.title}\n${pr.url}`
@@ -148,7 +148,7 @@ export function notificationText(repo: string, pr: RequestedPr, record: ReviewRe
     `記録: ${path}`,
   ]
   const text = lines.join('\n')
-  return text.length > DISCORD_LIMIT ? `${text.slice(0, DISCORD_LIMIT)}…` : text
+  return text.length > NOTIFY_LIMIT ? `${text.slice(0, NOTIFY_LIMIT)}…` : text
 }
 
 async function readJson<T>($: EngineInterface, path: string, fallback: T): Promise<T> {
@@ -160,20 +160,10 @@ async function readJson<T>($: EngineInterface, path: string, fallback: T): Promi
   }
 }
 
-type AutoReviewConfig = { keychainService?: string }
-
-async function autoReviewConfig($: EngineInterface, home: string): Promise<AutoReviewConfig> {
-  return readJson<AutoReviewConfig>($, `${home}/.claude/state/deep-review/auto-review.json`, {})
-}
-
-async function postDiscord($: EngineInterface, home: string, text: string): Promise<string> {
-  const config = await autoReviewConfig($, home)
-  if (!config.keychainService) return 'Discord の設定（~/.claude/state/deep-review/auto-review.json の keychainService）が無いので投稿しなかった'
-  const user = (await $.env.get('USER')) ?? ''
-  const url = (await run($, ['security', 'find-generic-password', '-a', user, '-s', config.keychainService, '-w'])).stdout.trim()
-  if (!url) return `keychain から webhook の URL を読めなかった（${config.keychainService}）`
-  const posted = await run($, ['curl', '-s', '-f', '--max-time', '15', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', url], { stdin: JSON.stringify({ content: text }) })
-  return posted.ok ? '' : `Discord への投稿に失敗した（終了コード ${posted.exitCode}）`
+/** 中止・失敗か警告かを件名に分けて、本文を Orca の bot に送る。 */
+async function notifyAuto($: EngineInterface, text: string): Promise<string> {
+  if (text.startsWith(FAILURE_MARK)) return notifyBot($, '自動コードレビューの中止', `自動コードレビューが中止・失敗した。持ち主に知らせろ。\n\n${text}`)
+  return notifyBot($, '自動コードレビューの警告', `自動コードレビューで警告が出た。持ち主に知らせろ。\n\n${text}`)
 }
 
 export type Worktree = { root: string; branch: string; main: string }
@@ -285,7 +275,7 @@ export async function watchClaim($: EngineInterface, claimsPath: string, key: st
   return false
 }
 
-/** 自動レビュー: レビュー依頼が来ている PR を1本選び、最新コミットに切り替えてレビューし、失敗・警告を Discord に知らせる。PR への投稿の案内を返した回はターンの終わりに、それ以外はすぐに作業フォルダのワークツリーを畳む。 */
+/** 自動レビュー: レビュー依頼が来ている PR を1本選び、最新コミットに切り替えてレビューし、失敗・警告を Orca の bot に知らせる。PR への投稿の案内を返した回はターンの終わりに、それ以外はすぐに作業フォルダのワークツリーを畳む。 */
 export async function runAuto($: EngineInterface, decideTool: string, filter: AuthorFilter, signal?: AbortSignal): Promise<ReviewOutcome> {
   const sessionRoot = await $.session.root()
   const root = (await git($, sessionRoot, ['rev-parse', '--show-toplevel'])).stdout.trim()
@@ -299,7 +289,7 @@ export async function runAuto($: EngineInterface, decideTool: string, filter: Au
   }
 }
 
-/** レビュー依頼が来ている PR を1本選んでレビューし、失敗・警告を Discord に知らせる。ワークツリーは畳まない。 */
+/** レビュー依頼が来ている PR を1本選んでレビューし、失敗・警告を Orca の bot に知らせる。ワークツリーは畳まない。 */
 async function reviewRequestedPr($: EngineInterface, root: string, main: string, decideTool: string, filter: AuthorFilter, signal?: AbortSignal): Promise<ReviewOutcome> {
   const home = (await $.env.get('HOME')) ?? ''
   const repo = root ? (await gh($, root, ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'])).stdout.trim() : ''
@@ -348,12 +338,11 @@ async function reviewRequestedPr($: EngineInterface, root: string, main: string,
     const path = recordPath(dir, `pr-${pr.number}`)
     const record = await loadRecord($, path, repo, `pr-${pr.number}`)
     const text = switched.ok ? notificationText(repo, pr, record, path) : `🚫 自動コードレビュー失敗: ${repo} PR #${pr.number} ${pr.title}\n${pr.url}\n\n${outcome.text}`
-    const postError = text ? await postDiscord($, home, text) : ''
-    const botError = text.startsWith(FAILURE_MARK) ? await notifyBot($, '自動コードレビューの中止', `自動コードレビューが中止・失敗した。持ち主に知らせろ。\n\n${text}`) : ''
+    const botError = text ? await notifyAuto($, text) : ''
     const guide = switched.ok && outcome.done ? outcome.guide : ''
     if (guide) awaitPost({ root, repo, number: pr.number, head: pr.headRefOid, path, posted: false })
 
-    return { text: [outcome.text, postError, botError].filter(Boolean).join('\n\n'), guide, done: outcome.done }
+    return { text: [outcome.text, botError].filter(Boolean).join('\n\n'), guide, done: outcome.done }
   } finally {
     control.abort('自動レビューが終わった')
     signal?.removeEventListener('abort', forward)

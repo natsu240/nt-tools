@@ -4,9 +4,9 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
+import { CHROME, SKIP_WITHOUT_CHROME } from './chrome.js'
 
 const SERVER = new URL('../hooks/artifact-preview/server.mjs', import.meta.url).pathname
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PORT = 18932
 const NODE = { w: 80, h: 40 }
 const DIAGRAM = {
@@ -118,6 +118,7 @@ async function dragAndSave(from, to) {
 }
 
 before(async () => {
+  if (!CHROME) return
   dir = await mkdtemp(join(tmpdir(), 'preview-edit-'))
   await writeFile(join(dir, 'page.json'), JSON.stringify(DIAGRAM))
   server = spawn('node', [SERVER, String(PORT), dir, join(dir, 'page.json')])
@@ -136,6 +137,7 @@ before(async () => {
 })
 
 beforeEach(async () => {
+  if (!CHROME) return
   await writeFile(join(dir, 'page.json'), JSON.stringify(DIAGRAM))
   await writeFile(join(dir, 'page.html'), render(DIAGRAM))
   const loaded = page.once('Page.loadEventFired')
@@ -144,18 +146,18 @@ beforeEach(async () => {
 })
 
 after(() => {
-  page.close()
-  chrome.kill()
-  server.kill()
+  page?.close()
+  chrome?.kill()
+  server?.kill()
 })
 
-test('箱をドラッグすると、8 の倍数に吸着した座標を書き戻す', async () => {
+test('箱をドラッグすると、8 の倍数に吸着した座標を書き戻す', { skip: SKIP_WITHOUT_CHROME }, async () => {
   const figure = await dragAndSave([60, 60], [97, 81])
   assert.deepEqual(figure.nodes[0], { id: 'a', x: 80, y: 64, label: 'a' })
   assert.deepEqual(figure.nodes[1], DIAGRAM.figures[0].nodes[1])
 })
 
-test('枠をドラッグすると、枠に収まる箱と曲がり角だけを一緒に動かす', async () => {
+test('枠をドラッグすると、枠に収まる箱と曲がり角だけを一緒に動かす', { skip: SKIP_WITHOUT_CHROME }, async () => {
   const figure = await dragAndSave([100, 20], [121, 33])
   assert.deepEqual(figure.zones[0], { kind: 'other', x: 40, y: 32, w: 200, h: 160 })
   assert.deepEqual(
@@ -172,17 +174,17 @@ test('枠をドラッグすると、枠に収まる箱と曲がり角だけを�
   ])
 })
 
-test('枠の右下の角をドラッグすると、大きさを書き戻す', async () => {
+test('枠の右下の角をドラッグすると、大きさを書き戻す', { skip: SKIP_WITHOUT_CHROME }, async () => {
   const figure = await dragAndSave([216, 176], [246, 226])
   assert.deepEqual(figure.zones[0], { kind: 'other', x: 16, y: 16, w: 232, h: 208 })
 })
 
-test('自動で引いた角をドラッグすると、その点を via に書く', async () => {
+test('自動で引いた角をドラッグすると、その点を via に書く', { skip: SKIP_WITHOUT_CHROME }, async () => {
   const figure = await dragAndSave([320, 60], [333, 90])
   assert.deepEqual(figure.edges[0].via, [[336, 88]])
 })
 
-test('via の点をドラッグすると、その点だけを動かす', async () => {
+test('via の点をドラッグすると、その点だけを動かす', { skip: SKIP_WITHOUT_CHROME }, async () => {
   const figure = await dragAndSave([160, 220], [170, 230])
   assert.deepEqual(figure.edges[1].via, [
     [160, 140],

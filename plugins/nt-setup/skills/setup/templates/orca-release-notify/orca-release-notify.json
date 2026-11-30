@@ -1,3 +1,4 @@
 {
-  "issue_repos": "__ISSUE_REPOS__"
+  "issue_repos": "__ISSUE_REPOS__",
+  "notify_bot": "__NOTIFY_BOT_NAME__"
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup.sh が launchd / orca automations を呼ばずに、写し・値の保存・描き直し・解除を正しく行うことを検証する。
+# setup.sh が launchd / systemd / orca automations を呼ばずに、写し・値の保存・描き直し・解除を正しく行うことを検証する。
 
 set -uo pipefail
 
@@ -17,8 +17,13 @@ check() {
   fi
 }
 
+# os に Linux を入れると systemd の登録、空なら launchd の登録を組む。
 run_setup() {
-  HOME="$home" NT_SETUP_DRY_REGISTER=1 bash "$SETUP" "$@"
+  HOME="$home" NT_SETUP_OS="${os:-Darwin}" NT_SETUP_DRY_REGISTER=1 bash "$SETUP" "$@"
+}
+
+plist_interval() {
+  grep -A1 '<key>StartInterval</key>' "$1" | grep -oE '[0-9]+'
 }
 
 exists() {
@@ -38,12 +43,12 @@ fake_security 'exit 44'
 run_setup install plugin-auto-update INTERVAL_SECONDS=30 >/dev/null
 plist="$home/Library/LaunchAgents/com.claude.nt-plugin-auto-update.plist"
 check "スクリプトを写して実行権限を付ける" yes "$([[ -x "$home/.claude/scripts/nt-plugin-auto-update.sh" ]] && echo yes || echo no)"
-check "plist の値を置き換える" 30 "$(/usr/libexec/PlistBuddy -c 'Print :StartInterval' "$plist")"
+check "plist の値を置き換える" 30 "$(plist_interval "$plist")"
 check "plist に置き換え残しが無い" 0 "$(grep -c '__[A-Z_]*__' "$plist")"
 check "聞いた値を保存する" 30 "$(jq -r '.values.INTERVAL_SECONDS' "$home/.claude/state/nt-setup/plugin-auto-update.json")"
 
 run_setup install plugin-auto-update >/dev/null
-check "値を渡さなければ保存した値を引き継ぐ" 30 "$(/usr/libexec/PlistBuddy -c 'Print :StartInterval' "$plist")"
+check "値を渡さなければ保存した値を引き継ぐ" 30 "$(plist_interval "$plist")"
 
 check "変わっていなければ sync は何も書き換えない" "" "$(run_setup sync)"
 printf 'changed\n' >"$home/.claude/scripts/nt-plugin-auto-update.sh"
@@ -54,7 +59,7 @@ run_setup install session-warmup HOUR=8 >/dev/null
 check "orca のジョブは登録内容のハッシュを残す" yes "$([[ -n "$(jq -r '.registered' "$home/.claude/state/nt-setup/session-warmup.json")" ]] && echo yes || echo no)"
 check "orca のジョブは plist を作らない" no "$(exists "$home/Library/LaunchAgents/com.claude.session-warmup.plist")"
 
-check "必須の値が無ければ止まる" 1 "$(run_setup install version-upgrade-notify >/dev/null 2>&1; echo $?)"
+check "必須の値が無ければ止まる" 1 "$(run_setup install orca-release-notify >/dev/null 2>&1; echo $?)"
 check "無いジョブ名は止まる" 1 "$(run_setup install no-such-job >/dev/null 2>&1; echo $?)"
 
 mkdir "$home/.claude/state/nt-setup/.sync.lock"
@@ -133,6 +138,27 @@ rm -rf "$home/.claude/state/nt-setup"
 fake_security 'exit 44'
 run_setup install container-cleanup >/dev/null
 check "sync より先に install しても、ほかのテンプレートを増えたジョブとして扱わない" 0 "$(run_setup sync | grep -c '^ask: nt-setup')"
+rm -rf "$home"
+
+home="$(mktemp -d)"
+units="$home/.config/systemd/user"
+os=Linux run_setup install plugin-auto-update INTERVAL_SECONDS=30 >/dev/null
+check "Linux では plist を作らず、service と timer を置く" "no yes yes" \
+  "$(exists "$home/Library/LaunchAgents/com.claude.nt-plugin-auto-update.plist") $(exists "$units/claude-nt-plugin-auto-update.service") $(exists "$units/claude-nt-plugin-auto-update.timer")"
+check "timer に値を置き換える" 1 "$(grep -cx 'OnUnitActiveSec=30s' "$units/claude-nt-plugin-auto-update.timer")"
+check "Linux でも変わっていなければ sync は何も書き換えない" "" "$(os=Linux run_setup sync)"
+printf 'changed\n' >"$units/claude-nt-plugin-auto-update.timer"
+check "unit が変わっていれば sync が書き戻す" "plugin-auto-update: $units/claude-nt-plugin-auto-update.timer" "$(os=Linux run_setup sync)"
+os=Linux run_setup uninstall plugin-auto-update >/dev/null
+check "解除すると unit を外す" "no no" "$(exists "$units/claude-nt-plugin-auto-update.service") $(exists "$units/claude-nt-plugin-auto-update.timer")"
+os=Linux run_setup install otel LEVEL=metadata >/dev/null
+check "otel は Linux で起動用の service を置く" yes "$(exists "$units/claude-otel-container-start.service")"
+check "credential-drift-watch は Linux の一覧に出さず、macOS の一覧には出す" "0 1" \
+  "$(os=Linux run_setup list | grep -c '^credential-drift-watch') $(run_setup list | grep -c '^credential-drift-watch')"
+check "credential-drift-watch は Linux では登録できない" 1 "$(os=Linux run_setup install credential-drift-watch >/dev/null 2>&1; echo $?)"
+check "Linux の初回の sync は credential-drift-watch を既知にしない" no "$(grep -qx credential-drift-watch "$home/.claude/state/nt-setup/.known-jobs" && echo yes || echo no)"
+run_setup install version-upgrade-notify >/dev/null
+check "通知先の bot は bot の定義の bot 名で書く" 個人アシスタント "$(jq -r .notify_bot "$home/.claude/version-upgrade-notify.json")"
 rm -rf "$home"
 
 dashboard="${BASH_SOURCE[0]%/*}/../skills/setup/templates/otel/grafana/provisioning/dashboards/otel.json"

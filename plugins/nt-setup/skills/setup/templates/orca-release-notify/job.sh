@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Orca の新しい正式リリースを普段の使い方と好みに刺さる変更に絞って要約し、自分の Issue の動きと一緒に Discord へ送る（orca automations。BOT があればその bot で動かす）
+# Orca の新しい正式リリースを普段の使い方と好みに刺さる変更に絞って要約し、自分の Issue の動きと一緒に Orca の bot に知らせる（orca automations。BOT があればその bot で動かす）
 FILES=(
   "orca-release-notify.sh|~/.claude/scripts/orca-release-notify.sh|755"
   "orca-release-notify-prompt.md|~/.claude/scripts/orca-release-notify-prompt.md|644"
@@ -8,7 +8,7 @@ FILES=(
   "orca-release-notify.json|~/.claude/orca-release-notify.json|644"
 )
 REQUIRED=(USAGE_PROFILE)
-DEFAULTS=("BOT=" "ISSUE_REPOS=stablyai/orca anthropics/claude-code" "TRIGGER=*/5 * * * *" "INTERESTS_PROFILE=")
+DEFAULTS=("BOT=" "NOTIFY_BOT=personal-assistant" "ISSUE_REPOS=stablyai/orca anthropics/claude-code" "TRIGGER=*/5 * * * *" "INTERESTS_PROFILE=")
 
 job_register() {
   local script="$HOME/.claude/scripts/orca-release-notify.sh"

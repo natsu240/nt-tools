@@ -1,5 +1,5 @@
 #!/bin/bash
-# setup のジョブを ~/.claude/ へ写して launchd / orca automations に登録し、聞いた値（テンプレートの __<キー>__ を置き換える値）を保存する。
+# setup のジョブを ~/.claude/ へ写して launchd（macOS）/ systemd のユーザー単位（Linux）/ orca automations に登録し、聞いた値（テンプレートの __<キー>__ を置き換える値）を保存する。
 
 set -euo pipefail
 # bash 5.2 以降は置き換え後の文字列の & を一致した文字列に化けさせる。
@@ -16,7 +16,9 @@ AUTOMATIONS_WORKSPACE="$STATE_DIR/automations"
 # 登録したか、登録しないと決めたジョブ名（初回は今のテンプレート全部）。ここに無いテンプレートを、プラグインの更新で増えたジョブとして扱う。
 KNOWN_FILE="$STATE_DIR/.known-jobs"
 LAUNCH_AGENTS_DIR="${NT_SETUP_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
-# 空でなければ launchctl / orca を呼ばずに、登録する内容だけを決める。
+SYSTEMD_USER_DIR="${NT_SETUP_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
+OS="${NT_SETUP_OS:-$(uname -s)}"
+# 空でなければ launchctl / systemctl / orca を呼ばずに、登録する内容だけを決める。
 DRY_REGISTER="${NT_SETUP_DRY_REGISTER:-}"
 
 # macOS 標準の bash 3.2 は連想配列を持たないので、値は JSON の文字列で持つ。
@@ -62,6 +64,7 @@ render() {
   local text=$1 key value
   text="${text//__HOME__/$HOME}"
   text="${text//__USER__/$USER}"
+  [[ "$text" != *__NOTIFY_BOT_NAME__* ]] || text="${text//__NOTIFY_BOT_NAME__/$(bot_name "$(val NOTIFY_BOT)")}"
   while IFS= read -r key; do
     [[ -n "$key" ]] || continue
     value="$(val "$key")"
@@ -124,13 +127,15 @@ parse_args() {
   done
 }
 
-# job.sh は FILES（"<テンプレート>|<写し先>|<権限>"）・REQUIRED・DEFAULTS・LAUNCHD_PLIST と、任意で job_register / job_post_install / job_post_sync（sync で書き換えた写しのパスを受け取る）/ job_check（sync のたびに呼ぶ検査で、Claude に頼むことを `ask: ` で始まる行で出す）/ job_uninstall を定義する。
+# job.sh は FILES（"<テンプレート>|<写し先>|<権限>"）・REQUIRED・DEFAULTS・LAUNCHD_PLIST・SYSTEMD_UNITS（Linux で置く unit のテンプレート）・ONLY_OS（その uname -s でだけ使えるジョブ）と、任意で job_register / job_post_install / job_post_sync（sync で書き換えた写しのパスを受け取る）/ job_check（sync のたびに呼ぶ検査で、Claude に頼むことを `ask: ` で始まる行で出す）/ job_uninstall を定義する。
 load_job() {
   local dir=$1 pair
   FILES=()
   REQUIRED=()
   DEFAULTS=()
   LAUNCHD_PLIST=""
+  SYSTEMD_UNITS=()
+  ONLY_OS=""
   unset -f job_register job_post_install job_post_sync job_check job_uninstall
   JOB_DIR="$dir"
   # shellcheck source=/dev/null
@@ -138,6 +143,14 @@ load_job() {
   for pair in ${DEFAULTS[@]+"${DEFAULTS[@]}"}; do
     has_val "${pair%%=*}" || set_val "${pair%%=*}" "${pair#*=}"
   done
+}
+
+# この OS で使えるジョブなら 0 を返す。
+job_supported() {
+  (
+    load_job "$1" >/dev/null 2>&1
+    [[ -z "$ONLY_OS" || "$ONLY_OS" == "$OS" ]]
+  )
 }
 
 check_required() {
@@ -148,7 +161,7 @@ check_required() {
   [[ -z "$missing" ]] || die "値が足りない:$missing"
 }
 
-# 書き換えた写しのパスを CHANGED に入れる。
+# 書き換えた写しのパスを CHANGED に、置いた unit の名前を UNITS に入れる。
 render_files() {
   local entry src dest mode
   CHANGED=()
@@ -161,11 +174,79 @@ render_files() {
     fi
   done
   PLIST_DEST=""
+  UNITS=()
+  UNITS_CHANGED=""
+  if [[ "$OS" != Darwin ]]; then
+    render_units
+    return 0
+  fi
   [[ -n "$LAUNCHD_PLIST" ]] || return 0
   PLIST_DEST="$LAUNCH_AGENTS_DIR/$(render "$LAUNCHD_PLIST")"
   render_template "$JOB_DIR/$LAUNCHD_PLIST"
   if write_if_changed "$PLIST_DEST" "$RENDERED" ""; then
     CHANGED+=("$PLIST_DEST")
+  fi
+}
+
+render_units() {
+  local unit dest
+  for unit in ${SYSTEMD_UNITS[@]+"${SYSTEMD_UNITS[@]}"}; do
+    dest="$SYSTEMD_USER_DIR/$(render "$unit")"
+    render_template "$JOB_DIR/$unit"
+    if write_if_changed "$dest" "$RENDERED" 644; then
+      CHANGED+=("$dest")
+      UNITS_CHANGED=1
+    fi
+    UNITS+=("${dest##*/}")
+  done
+}
+
+# 起動の入口になる unit（timer があれば timer、無ければ service）の名前を出す。
+entry_units() {
+  local unit timers=()
+  for unit in "$@"; do
+    [[ "$unit" != *.timer ]] || timers+=("$unit")
+  done
+  if [[ ${#timers[@]} -gt 0 ]]; then
+    printf '%s\n' "${timers[@]}"
+    return 0
+  fi
+  printf '%s\n' "$@"
+}
+
+# WSL で systemd を有効にしていなければ、ユーザー単位は動いていない。
+systemd_running() {
+  local state
+  state="$(systemctl --user is-system-running 2>/dev/null)" || true
+  [[ "$state" == running || "$state" == degraded ]]
+}
+
+# timer は今から動かし、timer の無い service はログイン時に動くよう有効にするだけにする。
+register_systemd() {
+  local unit
+  [[ -z "$DRY_REGISTER" ]] || return 0
+  if ! systemd_running; then
+    echo "systemd のユーザー単位が動いていないので登録しなかった: $*"
+    return 0
+  fi
+  systemctl --user daemon-reload || return 1
+  while IFS= read -r unit; do
+    if ! systemctl --user enable "$unit" || { [[ "$unit" == *.timer ]] && ! systemctl --user restart "$unit"; }; then
+      echo "systemd に登録できなかった: $unit"
+      return 1
+    fi
+    echo "systemd に登録した: $unit"
+  done < <(entry_units "$@")
+}
+
+unregister_systemd() {
+  local unit=$1
+  if [[ -z "$DRY_REGISTER" ]] && systemd_running; then
+    systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+  fi
+  if [[ -f "$SYSTEMD_USER_DIR/$unit" ]]; then
+    rm -f "$SYSTEMD_USER_DIR/$unit"
+    echo "systemd から外した: $unit"
   fi
 }
 
@@ -180,7 +261,7 @@ register_launchd() {
 
 unregister_launchd() {
   local label=$1
-  [[ -z "$DRY_REGISTER" ]] || return 0
+  [[ -z "$DRY_REGISTER" && "$OS" == Darwin ]] || return 0
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   if [[ -f "$LAUNCH_AGENTS_DIR/$label.plist" ]]; then
     rm -f "$LAUNCH_AGENTS_DIR/$label.plist"
@@ -227,7 +308,7 @@ register_orca() {
     args+=(--repo "path:${where#repo:}" --workspace-mode new-per-run)
   fi
   # sync はこのハッシュが変わったときだけ登録し直す。1つのジョブで複数登録するときは繋げる。
-  REGISTERED="${REGISTERED}$(printf '%s\n' "${args[@]}" | shasum | cut -d' ' -f1)"
+  REGISTERED="${REGISTERED}$(printf '%s\n' "${args[@]}" | sha1)"
   [[ -z "$DRY_REGISTER" ]] || return 0
   # sync はこの関数を if の中で呼ぶので set -e が効かない。失敗は明示的に返す。
   [[ "$where" != automations ]] || ensure_automations_workspace || return 1
@@ -290,7 +371,7 @@ register_bot() {
   # shellcheck disable=SC2206
   args+=($model)
   [[ -z "$precheck" ]] || args+=(--precheck "$precheck")
-  REGISTERED="${REGISTERED}$(printf '%s\n' "${args[@]}" | shasum | cut -d' ' -f1)"
+  REGISTERED="${REGISTERED}$(printf '%s\n' "${args[@]}" | sha1)"
   [[ -z "$DRY_REGISTER" ]] || return 0
   ensure_bot "$2" || return 1
   orca_remove_by_name "$name" || return 1
@@ -348,9 +429,18 @@ write_soul() {
   write_if_changed "$2" "${raw%x}" "" || true
 }
 
+# 標準入力の SHA-1 を出す。macOS は shasum、Linux は sha1sum を持つ。
+sha1() {
+  if command -v shasum >/dev/null; then
+    shasum | cut -d' ' -f1
+    return
+  fi
+  sha1sum | cut -d' ' -f1
+}
+
 hash_file() {
   [[ -f "$1" ]] || return 0
-  shasum <"$1" | cut -d' ' -f1
+  sha1 <"$1"
 }
 
 # bot の SOUL.md が前回書いた中身のままならテンプレートで書き換え、誰かが直していれば書き換えずに知らせる。覚えておく中身のハッシュを SOUL_HASH に入れる。
@@ -422,7 +512,7 @@ cmd_reset_soul() {
 cmd_list() {
   local dir
   for dir in "$TEMPLATES_DIR"/*/; do
-    [[ -f "$dir/job.sh" ]] || continue
+    [[ -f "$dir/job.sh" ]] && job_supported "$dir" || continue
     printf '%s\t%s\n' "$(basename "$dir")" "$(sed -n '2s/^# //p' "$dir/job.sh")"
   done
 }
@@ -431,6 +521,7 @@ cmd_install() {
   local job=${1:?ジョブ名を渡せ} dir instance file given
   shift
   dir="$(job_dir "$job")"
+  job_supported "$dir" || die "この OS（$OS）では使えないジョブ: $job"
   parse_args "$@"
   given="$VALUES"
   instance="$(instance_name "$job")"
@@ -444,6 +535,7 @@ cmd_install() {
   [[ ${#CHANGED[@]} -eq 0 ]] || printf '写した: %s\n' "${CHANGED[@]}"
   REGISTERED=""
   [[ -z "$PLIST_DEST" ]] || register_launchd "$PLIST_DEST"
+  [[ ${#UNITS[@]} -eq 0 ]] || register_systemd "${UNITS[@]}"
   if declare -F job_register >/dev/null; then
     job_register
   fi
@@ -470,8 +562,9 @@ mark_known() {
 template_jobs() {
   local dir
   for dir in "$TEMPLATES_DIR"/*/; do
-    [[ ! -f "$dir/job.sh" ]] || basename "$dir"
+    [[ -f "$dir/job.sh" ]] && job_supported "$dir" && basename "$dir"
   done
+  return 0
 }
 
 is_installed() {
@@ -524,6 +617,9 @@ cmd_sync() {
     if [[ -n "$PLIST_DEST" && " ${CHANGED[*]+"${CHANGED[*]}"} " == *" $PLIST_DEST "* ]]; then
       register_launchd "$PLIST_DEST"
     fi
+    if [[ -n "$UNITS_CHANGED" ]] && ! register_systemd "${UNITS[@]}"; then
+      failed="$failed $(basename "$file" .json)"
+    fi
     before="$(jq -r '.registered // ""' "$file")"
     REGISTERED=""
     if declare -F job_register >/dev/null; then
@@ -552,11 +648,11 @@ cmd_sync() {
   done
   sync_new_jobs
   sync_bots
-  [[ -z "$failed" ]] || die "orca automations への登録に失敗した（次の sync でやり直す）:$failed"
+  [[ -z "$failed" ]] || die "orca automations / systemd への登録に失敗した:$failed"
 }
 
 cmd_uninstall() {
-  local job=${1:?ジョブ名を渡せ} dir instance file entry src dest mode
+  local job=${1:?ジョブ名を渡せ} dir instance file entry src dest mode unit
   shift
   dir="$(job_dir "$job")"
   parse_args "$@"
@@ -569,6 +665,9 @@ cmd_uninstall() {
     job_uninstall
   fi
   [[ -z "$LAUNCHD_PLIST" ]] || unregister_launchd "$(basename "$(render "$LAUNCHD_PLIST")" .plist)"
+  for unit in ${SYSTEMD_UNITS[@]+"${SYSTEMD_UNITS[@]}"}; do
+    unregister_systemd "$(render "$unit")"
+  done
   for entry in ${FILES[@]+"${FILES[@]}"}; do
     IFS='|' read -r src dest mode <<<"$entry"
     rm -f "$(expand_dest "$dest")"

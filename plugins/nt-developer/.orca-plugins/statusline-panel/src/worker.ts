@@ -111,7 +111,7 @@ async function openPlan(orca: OrcaWorkerApi, path: string): Promise<{ opened: bo
     if (opened) return { opened: true }
   }
 
-  return new Promise(resolve => execFile('open', [path], error => resolve({ opened: error === null })))
+  return new Promise(resolve => execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [path], error => resolve({ opened: error === null })))
 }
 
 let trusting: Promise<void> | undefined

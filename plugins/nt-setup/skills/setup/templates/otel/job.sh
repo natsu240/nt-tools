@@ -15,11 +15,8 @@ FILES=(
 )
 REQUIRED=(LEVEL)
 DEFAULTS=("SHELL_RC=")
-if [[ "$(uname -s)" == Darwin ]]; then
-  LAUNCHD_PLIST="com.claude.otel-container-start.plist"
-else
-  FILES+=("claude-otel-container-start.service|~/.config/systemd/user/claude-otel-container-start.service|644")
-fi
+LAUNCHD_PLIST="com.claude.otel-container-start.plist"
+SYSTEMD_UNITS=("claude-otel-container-start.service")
 
 OTEL_ENV_METADATA='{
   "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
@@ -88,10 +85,6 @@ job_post_install() {
     printf '\n# OTel の記録に作業中のリポジトリ名（ワークツリーでも本体のフォルダ名）を載せる。\nexport PATH="$HOME/.claude/otel/bin:$PATH"\n' >>"$rc"
     echo "$rc の最後に PATH の行を足した"
   fi
-  if [[ "$(uname -s)" != Darwin ]] && systemctl --user is-system-running >/dev/null 2>&1; then
-    systemctl --user daemon-reload
-    systemctl --user enable --now claude-otel-container-start.service
-  fi
 }
 
 # Dockerfile を変えるとビルドに数分かかり、sync を呼ぶ mod の待ち時間を超えるので、切り離して走らせる。
@@ -123,8 +116,5 @@ job_post_sync() {
 
 job_uninstall() {
   [[ -n "$DRY_REGISTER" ]] && return 0
-  if [[ "$(uname -s)" != Darwin ]]; then
-    systemctl --user disable --now claude-otel-container-start.service 2>/dev/null || true
-  fi
   docker compose -f "$HOME/.claude/otel/compose.yaml" down 2>/dev/null || true
 }

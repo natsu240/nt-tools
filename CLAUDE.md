@@ -13,6 +13,13 @@ README は人間向けの地図（インストール手順）だ。作業のた�
 - 実装計画は GitHub Issue の description で管理する。
 - skill・hook・agent の指示文は命令形（「〜しろ」「〜するな」）で書け。「必ず」「絶対」・太字・「止まるな」「最後まで」「徹底」を付けるのは、取り消せない操作・外部への送信・削除の規則／hook か `scripts/validate-skills.sh` でも止めている規則／守られなかったから強めた規則（gripe で文句が出た・git blame で辿った PR が違反を理由に強めた）だけにしろ。
 
+## macOS と Linux / WSL の両方で動くように書け
+
+- BSD と GNU で書き方が違うコマンド（`stat`・`date`・`sed -i`・`find -E`・`shasum`）は、両方で通る書き方にするか OS で分岐しろ
+- 定期実行のジョブは launchd の plist と systemd のユーザー単位の unit を両方置け。片方の OS でしか意味の無いジョブは job.sh の `ONLY_OS` で絞れ
+- 秘密の値は macOS では Keychain、Linux では `~/.claude/secrets/<サービス名>`（権限 600）から読め
+- テストは Linux で通せ。macOS にしか無いもの（`/usr/libexec/PlistBuddy`・アプリのパス決め打ち）に頼るな
+
 ## 一気通貫で進めろ
 
 着手を承認されたら、ブランチ作成 → 実装 → コミット → PR → マージまで確認を取らずに進めろ。計画・実装・レビューは1セッションで通せ（`/gripe` は無人の Claude が最後まで進むため、途中で次のセッションへ渡すと誰も続きをやらない）。

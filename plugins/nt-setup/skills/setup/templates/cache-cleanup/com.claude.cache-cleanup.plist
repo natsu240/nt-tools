@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.claude.mac-cache-cleanup</string>
+	<string>com.claude.cache-cleanup</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/bash</string>
-		<string>__HOME__/.claude/scripts/mac-cache-cleanup.sh</string>
+		<string>__HOME__/.claude/scripts/cache-cleanup.sh</string>
 	</array>
 	<key>StartCalendarInterval</key>
 	<dict>
@@ -17,8 +17,8 @@
 		<integer>0</integer>
 	</dict>
 	<key>StandardOutPath</key>
-	<string>__HOME__/.claude/scripts/mac-cache-cleanup-stdout.log</string>
+	<string>__HOME__/.claude/scripts/cache-cleanup-stdout.log</string>
 	<key>StandardErrorPath</key>
-	<string>__HOME__/.claude/scripts/mac-cache-cleanup-stderr.log</string>
+	<string>__HOME__/.claude/scripts/cache-cleanup-stderr.log</string>
 </dict>
 </plist>

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Mac のキャッシュ掃除のテンプレートが、Claude Code の旧版のうち stable に写した版・リンク先・起動中の版・新しい3版と版番号でない名前を残し、1日以上前の .zcompdump の書きかけだけを消すことを検証する。
+# キャッシュ掃除のテンプレートが、Claude Code の旧版のうち stable に写した版・リンク先・起動中の版・新しい3版と版番号でない名前を残し、1日以上前の .zcompdump の書きかけだけを消すことを検証する。
 
 set -uo pipefail
 
-TEMPLATE="$(cd "${BASH_SOURCE[0]%/*}/../skills" && pwd)/setup/templates/mac-cache-cleanup/mac-cache-cleanup.sh"
+TEMPLATE="$(cd "${BASH_SOURCE[0]%/*}/../skills" && pwd)/setup/templates/cache-cleanup/cache-cleanup.sh"
 
 failures=0
 total=0
@@ -52,7 +52,7 @@ check "1日以上前の .zcompdump.<ホスト名>.<pid> だけを消す" \
   ".zcompdump .zcompdump.host.local.789 .zcompdump.zwc" \
   "$(find "$home" -maxdepth 1 -name '.zcompdump*' -exec basename {} \; | sort | paste -sd' ' -)"
 
-check "消した旧版の件数を記録する" "1" "$(grep -c '旧版 4 件削除' "$home/.claude/scripts/mac-cache-cleanup.log")"
+check "消した旧版の件数を記録する" "1" "$(grep -c '旧版 4 件削除' "$home/.claude/scripts/cache-cleanup.log")"
 
 rm -rf "$home"
 

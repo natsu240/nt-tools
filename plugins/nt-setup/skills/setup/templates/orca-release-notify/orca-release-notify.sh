@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Orca の新しい正式リリースを要約して自分の Issue の動きと一緒に Discord へ送る orca automations のジョブ。precheck は新着があるときだけ 0 を返し、start は claude への指示文を出し、finish は記録を進めて送る。
-#
-# **Discord Webhook URL をログに出すな。**
+# Orca の新しい正式リリースを要約して自分の Issue の動きと一緒に Orca の bot へ送る orca automations のジョブ。precheck は新着があるときだけ 0 を返し、start は claude への指示文を出し、finish は記録を進めて送る。
 
 set -euo pipefail
 # bash 5.2 以降は置き換え後の文字列の & を一致した文字列に化けさせる。
@@ -24,8 +22,6 @@ INPUT_DIR="$STATE_DIR/input"
 RELEASE_NOTES_FILE="$INPUT_DIR/release-notes.md"
 ISSUES_FILE="$INPUT_DIR/issues.md"
 RELEASE_REPO="stablyai/orca"
-WEBHOOK_KEYCHAIN_SERVICE="orca-release-notify-discord-webhook"
-DISCORD_CONTENT_LIMIT=2000
 # 同じ失敗を毎回繰り返してトークンを使い続けないための打ち切り回数。
 MAX_CONSECUTIVE_FAILURES=3
 # start から finish までの上限。これを過ぎた実行中の印は、落ちた実行の残りとみなす。
@@ -66,8 +62,9 @@ config() {
     jq -r --arg k "$1" '.[$k] // empty' "$CONFIG_FILE" 2>/dev/null || true
 }
 
-webhook_url() {
-    security find-generic-password -a "$USER" -s "$WEBHOOK_KEYCHAIN_SERVICE" -w 2>/dev/null || true
+# 件名を引数で、本文を標準入力で受け、持ち主に知らせるよう Orca の bot に送る。
+notify_bot() {
+    orca orchestration send --to "bot:$(config notify_bot)" --type escalation --subject "$1" --body-file - --json >/dev/null 2>&1
 }
 
 # 下書きとプレリリースを除いた正式リリースを、公開の古い順に1行1件の JSON（tag・published_at）で出す。
@@ -139,55 +136,23 @@ is_quiet_hour() {
     [[ "$weekday" -le 5 && "$hour" > "01" && "$hour" < "07" ]]
 }
 
-# claude を経由せず curl だけで送る。認証切れで claude が起動できないときでも届く。
-notify_giveup_to_discord() {
-    local tags=$1 payload
-    payload="$(jq -n --arg content "Orca ${tags} がリリースされましたが、要約の生成に${MAX_CONSECUTIVE_FAILURES}回続けて失敗したため本文を送れませんでした。" '{content: $content}')"
-    if curl -s -o /dev/null --max-time 30 -X POST -H 'Content-Type: application/json' --data-binary @- "$(webhook_url)" <<<"$payload"; then
-        log "要約を諦めたことを Discord へ通知した"
+# claude を経由せずに送る。認証切れで claude が起動できないときでも届く。
+notify_giveup() {
+    local tags=$1
+    if notify_bot "Orca ${tags} の要約の失敗" <<<"Orca ${tags} がリリースされたが、要約の生成に${MAX_CONSECUTIVE_FAILURES}回続けて失敗したため本文を送れなかった。持ち主にそのまま知らせろ。"; then
+        log "要約を諦めたことを bot へ通知した"
     else
-        log "要約を諦めたことの Discord への通知にも失敗した"
+        log "要約を諦めたことの bot への通知にも失敗した"
     fi
 }
 
-# 見出し付きの全文を、行の途中で切らずに上限文字数以内の通に詰めて1通ずつの JSON にする。
-build_discord_messages() {
-    jq -c -n --rawfile summary "$SUMMARY_FILE" \
-        --arg title "### Orca $1" \
-        --argjson limit "$DISCORD_CONTENT_LIMIT" '
-        ($title + "\n\n" + $summary)
-        | split("\n")
-        | map(if length > $limit then [range(0; length; $limit) as $i | .[$i:$i + $limit]] else [.] end)
-        | add
-        | reduce .[] as $line ([];
-            if length > 0 and ((.[-1] | length) + 1 + ($line | length)) <= $limit
-            then .[-1] += "\n" + $line
-            else . + [$line]
-            end)
-        | map(gsub("^\n+|\n+$"; "") | select(length > 0))
-        | .[]
-        | {content: .}'
-}
-
-send_summary_to_discord() {
-    local tags=$1 messages http_code message index=0 url
-    url="$(webhook_url)"
-    if ! messages="$(build_discord_messages "$tags")" || [[ -z "$messages" ]]; then
-        log "Discord へ送るメッセージを組み立てられなかった"
+send_summary() {
+    local tags=$1
+    if ! { printf '新しい Orca のリリースの要約だ。手を加えずにそのまま持ち主に知らせろ。\n\n### Orca %s\n\n' "$tags"; cat "$SUMMARY_FILE"; } | notify_bot "Orca ${tags} のリリース"; then
+        log "bot への送信に失敗した"
         return 1
     fi
-    while IFS= read -r message; do
-        index=$((index + 1))
-        # Webhook の連投制限（HTTP 429）を避ける。
-        [[ "$index" -eq 1 ]] || sleep 1
-        http_code="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' \
-            -X POST -H 'Content-Type: application/json' --data-binary @- "$url" <<<"$message" || true)"
-        if [[ "$http_code" != "204" && "$http_code" != "200" ]]; then
-            log "Discord への送信に失敗した（${index}通目・HTTP ${http_code}）"
-            return 1
-        fi
-    done <<<"$messages"
-    log "Discord へ ${index} 通送った"
+    log "bot へ送った"
 }
 
 join_tags() {
@@ -197,7 +162,7 @@ join_tags() {
 cmd_precheck() {
     local releases failures pending_at
     is_quiet_hour && exit 1
-    [[ -n "$(webhook_url)" ]] || exit 1
+    [[ -n "$(config notify_bot)" ]] || exit 1
     pending_at="$(state pending_at_epoch)"
     if [[ -n "$pending_at" ]]; then
         [[ $(( $(date +%s) - pending_at )) -ge $PENDING_TTL_SECONDS ]] || exit 1
@@ -212,7 +177,7 @@ cmd_precheck() {
     failures="$(state consecutive_failures)"
     if [[ "${failures:-0}" -ge "$MAX_CONSECUTIVE_FAILURES" ]]; then
         log "${MAX_CONSECUTIVE_FAILURES}回続けて失敗したため、この新着（$(join_tags "$releases")）は諦めて記録だけ進める"
-        notify_giveup_to_discord "$(join_tags "$releases")"
+        notify_giveup "$(join_tags "$releases")"
         update_state --arg p "$(tail -n 1 <<<"$releases" | jq -r .published_at)" '.last_published_at = $p | .consecutive_failures = 0 | .last_checked_at = $now'
         exit 1
     fi
@@ -262,10 +227,10 @@ cmd_finish() {
         exit 1
     fi
     failures="$(state consecutive_failures)"
-    if [[ "$status" == ok && -s "$SUMMARY_FILE" ]] && send_summary_to_discord "$tags"; then
+    if [[ "$status" == ok && -s "$SUMMARY_FILE" ]] && send_summary "$tags"; then
         update_state '.last_published_at = .pending_published_at | .last_issue_check_at = .pending_issue_check_at | .consecutive_failures = 0 | .last_checked_at = $now | del(.pending_published_at, .pending_tags, .pending_issue_check_at, .pending_at_epoch)'
-        log "完了: ${tags} を Discord へ通知した"
-        echo "完了: ${tags} を Discord へ通知した"
+        log "完了: ${tags} を bot へ通知した"
+        echo "完了: ${tags} を bot へ通知した"
         return 0
     fi
     [[ "$status" != ok || -s "$SUMMARY_FILE" ]] || detail="要約が書き出されていない"
