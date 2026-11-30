@@ -1,13 +1,13 @@
 # shellcheck shell=bash
-# Claude Code の新バージョンが出たら日本語で要約して Discord へ送る（orca automations。BOT があればその bot で動かす）
+# Claude Code の新バージョンが出たら日本語で要約して Orca の bot に知らせる（orca automations。BOT があればその bot で動かす）
 FILES=(
   "version-upgrade-notify.sh|~/.claude/scripts/version-upgrade-notify.sh|755"
   "version-upgrade-notify-prompt.md|~/.claude/scripts/version-upgrade-notify-prompt.md|644"
   "version-upgrade-notify-interests.md|~/.claude/scripts/version-upgrade-notify-interests.md|644"
-  "version-upgrade-notify.json|~/.claude/version-upgrade-notify.json|600"
+  "version-upgrade-notify.json|~/.claude/version-upgrade-notify.json|644"
 )
-REQUIRED=(DISCORD_WEBHOOK_URL)
-DEFAULTS=("BOT=" "TRIGGER=*/5 * * * *" "INTERESTS_PROFILE=")
+REQUIRED=()
+DEFAULTS=("BOT=" "NOTIFY_BOT=personal-assistant" "TRIGGER=*/5 * * * *" "INTERESTS_PROFILE=")
 
 job_register() {
   local script="$HOME/.claude/scripts/version-upgrade-notify.sh"

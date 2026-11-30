@@ -10,7 +10,6 @@
 
 ## 前提
 
-- macOS
 - `docker info` が通る（Podman なら互換の `docker` クライアントで `podman machine` につながっている）
 
 ## 聞く値

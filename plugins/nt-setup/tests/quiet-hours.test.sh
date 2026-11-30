@@ -25,7 +25,8 @@ setup_home() {
   mkdir -p "$bin" "$home/.claude/scripts"
   sed -e "s|__HOME__|$home|g" -e 's|__MONITOR_NAME__|t|g' -e 's|__TASK_NAME__|t|g' -e 's|__SECRETS_ARRAY__|  "__SECRET__:svc"|' \
     "$TEMPLATES_DIR/$template" >"$home/.claude/scripts/t.sh"
-  printf '{"discord_webhook_url": "https://example.invalid/"}\n' >"$home/.claude/version-upgrade-notify.json"
+  printf '{"notify_bot": "b"}\n' >"$home/.claude/version-upgrade-notify.json"
+  printf '{"notify_bot": "b"}\n' >"$home/.claude/orca-release-notify.json"
   mkdir -p "$home/target/.git"
   printf '{"watch": {"owner": "o", "repo": "w"}, "target": {"owner": "o", "repo": "t", "path": "%s/target"}, "label": "l"}\n' "$home" >"$home/.claude/plugin-release-watch.json"
   printf 'prompt\n' >"$home/.claude/scripts/t-prompt.md"
@@ -44,9 +45,13 @@ for arg in "$@"; do
     opts+=("$arg")
   fi
 done
+# GNU の date は -d で、BSD の date は -j -f で日時を渡す。
+if /bin/date --version >/dev/null 2>&1; then
+  exec /bin/date "${opts[@]}" -d "${FAKE_NOW:0:8} ${FAKE_NOW:8:2}:${FAKE_NOW:10:2}" "${format[@]}"
+fi
 exec /bin/date -j "${opts[@]}" -f '%Y%m%d%H%M' "$FAKE_NOW" "${format[@]}"
 EOF
-  for cmd in claude gh curl security orca git aws osascript; do
+  for cmd in claude gh curl orca git aws osascript; do
     printf '#!/bin/bash\necho %s >>"$HOME/calls"\nexit 1\n' "$cmd" >"$bin/$cmd"
   done
   chmod +x "$bin"/*

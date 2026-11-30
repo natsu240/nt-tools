@@ -12,7 +12,7 @@ effort: low
 
 - GitHub リポジトリ: `natsu240/nt-tools`（以下 `NT_TOOLS_REPO`）
 
-nt-tools に何が入っているか（プラグイン・skill・mod・agent・MCP・launchd のジョブ・必要な権限）をこの SKILL.md に書くな。実行のたびに `NT_TOOLS_REPO` を読んで集めろ。
+nt-tools に何が入っているか（プラグイン・skill・mod・agent・MCP・launchd / systemd のジョブ・必要な権限）をこの SKILL.md に書くな。実行のたびに `NT_TOOLS_REPO` を読んで集めろ。
 
 ## 道具が無いとき
 
@@ -103,7 +103,7 @@ nt-tools 側（作者モード・利用者モード問わず常時実行）
 全プラグインを 1 explorer にまとめて割り当て、`gh api "repos/<NT_TOOLS_REPO>/contents/plugins/<プラグイン名>/<パス>"` で配下のファイルを読ませろ（ローカルに clone させるな）。以下を報告させろ。
 
 - 個別の仕組み単位（1 mod・1 skill・1 agent・1 setup 手順・1 MCP 設定 等）の一覧と、それぞれ何をしていて何が有益かの短い要約
-- セットアップ系 skill（1つの skill が複数のジョブを持つなら、ジョブごと）に、その SKILL.md と参照先に書かれた「導入済みかどうかの確認方法」（記録ファイル・launchd / orca automations のジョブ名・疎通先等）と、提案時に伝えるべき注意書き（トークン消費等）
+- セットアップ系 skill（1つの skill が複数のジョブを持つなら、ジョブごと）に、その SKILL.md と参照先に書かれた「導入済みかどうかの確認方法」（記録ファイル・launchd / systemd / orca automations のジョブ名・疎通先等）と、提案時に伝えるべき注意書き（トークン消費等）
 - README や各 skill の「設計思想」節から拾った、なぜその仕組みにしているかの思想パターン
 
 並行してメイン Claude 側で以下も実行しろ（explorer に渡せないので）:
@@ -115,7 +115,7 @@ nt-tools 側（作者モード・利用者モード問わず常時実行）
 ### 3c. 疎通確認ベースの追加調査（メイン Claude 側）
 
 - OTel 疎通確認: `curl -fsS --max-time 2 http://localhost:9200 -o /dev/null` で Elasticsearch に疎通できるか確認しろ。成功したら Skill ツールで `nt-developer:otel-analysis` を呼び出し、「setup-and-checkup の提案材料にするため、直近 30 日でよく使われている skill / tool / MCP、モデル別・実行元別のコスト傾向、繰り返し発生している作業パターン（自動化や skill 化の余地があるもの）を教えて」と依頼しろ。この skill はバックグラウンドで走るので、結果は完了通知として後から届く。届いてから Step 4 のギャップ分析に使え
-- セットアップ済みかの確認: 3b の nt-tools 側 explorer が報告した「導入済みかどうかの確認方法」を、セットアップのジョブごとにそのまま実行しろ。launchd のジョブは `launchctl list`、orca automations のジョブは `orca automations list` で見ろ
+- セットアップ済みかの確認: 3b の nt-tools 側 explorer が報告した「導入済みかどうかの確認方法」を、セットアップのジョブごとにそのまま実行しろ。launchd のジョブは `launchctl list`、systemd のジョブは `systemctl --user list-timers --all` と `systemctl --user list-unit-files 'claude-*'`、orca automations のジョブは `orca automations list` で見ろ
 
 すべての結果が揃ったら Step 4 へ。
 

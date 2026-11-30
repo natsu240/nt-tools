@@ -1,6 +1,6 @@
 ---
 name: setup
-description: launchd / orca automations の定期ジョブ（自動更新・掃除・監視・通知・OTel・自動レビュー等）をセットアップ・解除するときに起動しろ。
+description: launchd / systemd / orca automations の定期ジョブ（自動更新・掃除・監視・通知・OTel・自動レビュー等）をセットアップ・解除するときに起動しろ。
 argument-hint: "[ジョブ名]"
 effort: low
 ---
@@ -9,7 +9,7 @@ effort: low
 
 対象: $ARGUMENTS
 
-写し・置き換え・launchd / orca automations への登録は `bash ${CLAUDE_SKILL_DIR}/scripts/setup.sh` がやる。手でテンプレートをコピー・置換するな。お前の仕事は値を埋めて1回呼ぶことだけだ。
+写し・置き換え・launchd（macOS）/ systemd のユーザー単位（Linux）/ orca automations への登録は `bash ${CLAUDE_SKILL_DIR}/scripts/setup.sh` がやる。手でテンプレートをコピー・置換するな。お前の仕事は値を埋めて1回呼ぶことだけだ。
 
 ## 進め方
 
@@ -25,8 +25,9 @@ effort: low
 
 ## シークレット
 
-- Webhook・パスワード等は Keychain に登録させ、値を会話・ログ・報告に出すな。登録はユーザー自身に `security add-generic-password -a "$USER" -s "<サービス名>" -w` を打たせろ（入力欄に貼る）
-- 例外として、version-upgrade-notify の Webhook URL は値で受け取り `~/.claude/version-upgrade-notify.json` に書く。コミット・ログには書くな
+- トークン・パスワード等は値を会話・ログ・報告に出すな。置くのはユーザー自身にやらせろ
+- macOS では Keychain に置かせろ。ユーザー自身に `security add-generic-password -a "$USER" -s "<サービス名>" -w` を打たせろ（入力欄に貼る）
+- Linux では `~/.claude/secrets/<サービス名>` に値だけを書いた1行のファイルを置かせ、権限を 600（フォルダは 700）にさせろ
 
 ## orca automations のジョブ
 
@@ -48,7 +49,7 @@ effort: low
 
 bot の SOUL.md を直接書き換えるな（hook が止める）。正本を変えるなら正本を直す PR を出し、bot の SOUL.md を正本に戻すなら `setup.sh reset-soul <bot のフォルダ名>` を実行しろ。
 
-bot 宛ての automation は `--results-to none` で登録し、プロンプトの末尾で bot の名前での書き込みを禁じる。投稿は今のジョブと同じく持ち主の `gh`・Discord から出す。urgent-notify・tech-news・reply-length-watch は持ち主に知らせるジョブなので、bot のチャットへ結果を出して登録し、外への書き込みを禁じる。
+bot 宛ての automation は `--results-to none` で登録し、プロンプトの末尾で bot の名前での書き込みを禁じる。投稿は今のジョブと同じく持ち主の `gh` から出す。urgent-notify・tech-news・reply-length-watch は持ち主に知らせるジョブなので、bot のチャットへ結果を出して登録し、外への書き込みを禁じる。
 
 ## 写しの更新
 

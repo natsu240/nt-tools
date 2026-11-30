@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# orca-release-notify の事前チェック・start・finish が、新着の判定・記録の進め方・Discord への送信を正しく行うことを、ネットワークにも Keychain にも出ずに検証する。
+# orca-release-notify の事前チェック・start・finish が、新着の判定・記録の進め方・Orca の bot への送信を正しく行うことを、ネットワークにも Orca にも出ずに検証する。
 
 set -uo pipefail
 
@@ -17,14 +17,14 @@ check() {
   fi
 }
 
-# gh はリリース一覧に FAKE_RELEASES を、Issue の検索に1件を返して検索語を $HOME/gh-query に残す。security は FAKE_WEBHOOK が空なら見つからない扱いにする。curl の POST は本文を $HOME/discord に足して FAKE_HTTP を返す。
+# gh はリリース一覧に FAKE_RELEASES を、Issue の検索に1件を返して検索語を $HOME/gh-query に残す。orca は bot へ送った引数を $HOME/sent-args に、本文を $HOME/sent に足し、FAKE_SEND_FAIL があれば失敗する。
 setup_home() {
   local home bin
   home="$(mktemp -d)"
   bin="$home/.local/bin"
   mkdir -p "$bin" "$home/.claude/scripts"
   cp "$TEMPLATE/orca-release-notify.sh" "$TEMPLATE/orca-release-notify-prompt.md" "$home/.claude/scripts/"
-  printf '{"issue_repos": "stablyai/orca anthropics/claude-code"}\n' >"$home/.claude/orca-release-notify.json"
+  printf '{"issue_repos": "stablyai/orca anthropics/claude-code", "notify_bot": "通知bot"}\n' >"$home/.claude/orca-release-notify.json"
   cat >"$bin/gh" <<'EOF'
 #!/bin/bash
 case "$*" in
@@ -49,18 +49,12 @@ case "$*" in
   *) exit 1 ;;
 esac
 EOF
-  cat >"$bin/security" <<'EOF'
+  cat >"$bin/orca" <<'EOF'
 #!/bin/bash
-[[ -n "${FAKE_WEBHOOK:-}" ]] || exit 44
-echo "$FAKE_WEBHOOK"
-EOF
-  cat >"$bin/curl" <<'EOF'
-#!/bin/bash
-[[ " $* " == *" -X POST "* ]] || exit 1
-cat >>"$HOME/discord"
-echo >>"$HOME/discord"
-[[ " $* " == *" -w "* ]] && printf '%s' "${FAKE_HTTP:-204}"
-exit 0
+[[ "$1 $2" == "orchestration send" && -z "${FAKE_SEND_FAIL:-}" ]] || exit 1
+printf '%s\n' "$*" >>"$HOME/sent-args"
+cat >>"$HOME/sent"
+echo >>"$HOME/sent"
 EOF
   # 平日 2:00〜7:00 に走らせても事前チェックが飛ばさないよう、曜日と時だけ土曜の昼にする。
   cat >"$bin/date" <<'EOF'
@@ -73,7 +67,7 @@ EOF
 }
 
 script() {
-  HOME="$home" FAKE_RELEASES="$releases" FAKE_HTTP="${http:-204}" FAKE_WEBHOOK="${webhook-https://example.invalid/hook}" \
+  HOME="$home" FAKE_RELEASES="$releases" \
     bash "$home/.claude/scripts/orca-release-notify.sh" "$@"
 }
 
@@ -88,8 +82,12 @@ release() {
 home="$(setup_home)"
 releases="[$(release v1.4.262 2026-11-17T10:00:00Z), $(release v1.4.261 2026-11-16T10:00:00Z), $(release android-v0.0.67 2026-11-18T10:00:00Z true)]"
 
-webhook="" script precheck
-check "Keychain から Webhook URL を読めなければ事前チェックは飛ばす" 1 "$?"
+config="$home/.claude/orca-release-notify.json"
+cp "$config" "$home/config.json"
+jq 'del(.notify_bot)' "$home/config.json" >"$config"
+script precheck
+check "通知先の bot が無ければ事前チェックは飛ばす" 1 "$?"
+cp "$home/config.json" "$config"
 script precheck
 check "記録が無ければ事前チェックは通す" 0 "$?"
 prompt="$(script start)"
@@ -111,7 +109,7 @@ printf '## v1.4.262\n\n- 何か\n' >"$home/.claude/state/orca-release-notify/sum
 script finish ok >/dev/null
 check "finish ok でリリースの記録を進める" 2026-11-17T10:00:00Z "$(state last_published_at)"
 check "finish ok で Issue の確認時刻を進める" yes "$([[ -n "$(state last_issue_check_at)" ]] && echo yes || echo no)"
-check "finish ok で Discord へ小見出し付きで送る" 1 "$(grep -c '"content":"### Orca v1.4.262\\n' "$home/discord")"
+check "finish ok で bot へ小見出し付きで送る" "1 1" "$(grep -cx '### Orca v1.4.262' "$home/sent") $(grep -c -- '--to bot:通知bot ' "$home/sent-args")"
 script precheck
 check "記録と同じなら事前チェックは飛ばす" 1 "$?"
 prompt="$(script start)"
@@ -138,7 +136,7 @@ check "要約が無ければ失敗を数える" 1 "$(state consecutive_failures)
 
 script start >/dev/null
 printf 'x\n' >"$home/.claude/state/orca-release-notify/summary.md"
-http=500 script finish ok >/dev/null
+FAKE_SEND_FAIL=1 script finish ok >/dev/null
 check "送信に失敗したら記録を進めない" 2026-11-17T10:00:00Z "$(state last_published_at)"
 
 script start >/dev/null
@@ -147,7 +145,7 @@ check "3回続けて失敗を数える" 3 "$(state consecutive_failures)"
 script precheck
 check "3回続けて失敗したら事前チェックは飛ばす" 1 "$?"
 check "諦めたら記録だけ進める" 2026-11-19T10:00:00Z "$(state last_published_at)"
-check "諦めたことを Discord へ送る" 1 "$(grep -c 'v1.4.263・v1.4.264 がリリースされましたが、要約の生成に3回続けて失敗' "$home/discord")"
+check "諦めたことを bot へ送る" 1 "$(grep -c 'v1.4.263・v1.4.264 がリリースされたが、要約の生成に3回続けて失敗' "$home/sent")"
 
 check "start を経ない finish は失敗する" 1 "$(script finish ok >/dev/null; echo $?)"
 

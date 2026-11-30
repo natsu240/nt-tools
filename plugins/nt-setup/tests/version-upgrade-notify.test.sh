@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# version-upgrade-notify の事前チェック・start・finish が、新着の判定・記録の進め方・Discord への送信を正しく行うことを、ネットワークに出ずに検証する。
+# version-upgrade-notify の事前チェック・start・finish が、新着の判定・記録の進め方・Orca の bot への送信を正しく行うことを、ネットワークにも Orca にも出ずに検証する。
 
 set -uo pipefail
 
@@ -17,23 +17,24 @@ check() {
   fi
 }
 
-# CHANGELOG の取得には FAKE_VERSION の見出しを返し、Discord への POST は本文を $HOME/discord に足して 204 を返す偽の curl を置く。
+# CHANGELOG の取得には FAKE_VERSION の見出しを返す偽の curl と、bot へ送った引数を $HOME/sent-args に、本文を $HOME/sent に足し、FAKE_SEND_FAIL があれば失敗する偽の orca を置く。
 setup_home() {
   local home bin
   home="$(mktemp -d)"
   bin="$home/.local/bin"
   mkdir -p "$bin" "$home/.claude/scripts"
   cp "$TEMPLATE/version-upgrade-notify.sh" "$TEMPLATE/version-upgrade-notify-prompt.md" "$home/.claude/scripts/"
-  printf '{"discord_webhook_url": "https://example.invalid/hook"}\n' >"$home/.claude/version-upgrade-notify.json"
+  printf '{"notify_bot": "通知bot"}\n' >"$home/.claude/version-upgrade-notify.json"
   cat >"$bin/curl" <<'EOF'
 #!/bin/bash
-if [[ " $* " == *" -X POST "* ]]; then
-  cat >>"$HOME/discord"
-  echo >>"$HOME/discord"
-  [[ " $* " == *" -w "* ]] && printf '%s' "${FAKE_HTTP:-204}"
-  exit 0
-fi
 printf '## %s\n\n- something\n' "$FAKE_VERSION"
+EOF
+  cat >"$bin/orca" <<'EOF'
+#!/bin/bash
+[[ "$1 $2" == "orchestration send" && -z "${FAKE_SEND_FAIL:-}" ]] || exit 1
+printf '%s\n' "$*" >>"$HOME/sent-args"
+cat >>"$HOME/sent"
+echo >>"$HOME/sent"
 EOF
   # 平日 2:00〜7:00 に走らせても事前チェックが飛ばさないよう、曜日と時だけ土曜の昼にする。
   cat >"$bin/date" <<'EOF'
@@ -41,12 +42,12 @@ EOF
 [[ "$*" == "+%u %H" ]] && { echo "6 12"; exit 0; }
 exec /bin/date "$@"
 EOF
-  chmod +x "$bin/curl" "$bin/date"
+  chmod +x "$bin/curl" "$bin/orca" "$bin/date"
   echo "$home"
 }
 
 script() {
-  HOME="$home" FAKE_VERSION="$version" FAKE_HTTP="${http:-204}" bash "$home/.claude/scripts/version-upgrade-notify.sh" "$@"
+  HOME="$home" FAKE_VERSION="$version" bash "$home/.claude/scripts/version-upgrade-notify.sh" "$@"
 }
 
 state() {
@@ -56,6 +57,12 @@ state() {
 home="$(setup_home)"
 version=2.1.300
 
+config="$home/.claude/version-upgrade-notify.json"
+cp "$config" "$home/config.json"
+printf '{}\n' >"$config"
+script precheck
+check "通知先の bot が無ければ事前チェックは飛ばす" 1 "$?"
+cp "$home/config.json" "$config"
 script precheck
 check "記録が無ければ事前チェックは通す" 0 "$?"
 prompt="$(script start)"
@@ -69,7 +76,7 @@ check "start の後で finish の前は事前チェックが飛ばす" 1 "$?"
 printf '## 2.1.300\n\n**新機能**\n- 何か\n' >"$home/.claude/state/version-upgrade-notify/summary.md"
 script finish ok >/dev/null
 check "finish ok で記録を進める" 2.1.300 "$(state last_seen_version)"
-check "finish ok で Discord へ小見出し付きで送る" 1 "$(grep -c '"content":"### Claude Code 2.1.300\\n' "$home/discord")"
+check "finish ok で bot へ小見出し付きで送る" "1 1" "$(grep -cx '### Claude Code 2.1.300' "$home/sent") $(grep -c -- '--to bot:通知bot ' "$home/sent-args")"
 script precheck
 check "記録と同じなら事前チェックは飛ばす" 1 "$?"
 prompt="$(script start)"
@@ -91,7 +98,7 @@ check "要約が無ければ失敗を数える" 1 "$(state consecutive_failures)
 
 script start >/dev/null
 printf 'x\n' >"$home/.claude/state/version-upgrade-notify/summary.md"
-http=500 script finish ok >/dev/null
+FAKE_SEND_FAIL=1 script finish ok >/dev/null
 check "送信に失敗したら記録を進めない" 2.1.300 "$(state last_seen_version)"
 
 script start >/dev/null
@@ -100,7 +107,7 @@ check "3回続けて失敗を数える" 3 "$(state consecutive_failures)"
 script precheck
 check "3回続けて失敗したら事前チェックは飛ばす" 1 "$?"
 check "諦めたら記録だけ進める" 2.1.301 "$(state last_seen_version)"
-check "諦めたことを Discord へ送る" 1 "$(grep -c '3回続けて失敗' "$home/discord")"
+check "諦めたことを bot へ送る" 1 "$(grep -c '3回続けて失敗' "$home/sent")"
 
 check "start を経ない finish は失敗する" 1 "$(script finish ok >/dev/null; echo $?)"
 

@@ -210,7 +210,7 @@ export async function startDeepReview($: EngineInterface): Promise<void> {
         target: { type: 'string' },
         base_branch: { type: 'string', description: '手元の変更の比較元。省くとワークツリーを作ったときの元ブランチ、無ければ claude.local.json の worktree.baseBranch を使う。候補が複数あると言われたときだけ渡す' },
         unattended: { type: 'boolean', description: '無人実行のとき true' },
-        auto: { type: 'boolean', description: '自動レビューの登録から呼ぶときだけ true。レビュー依頼が来ている PR を選んで切り替え、失敗・警告を Discord に知らせ、PR への投稿の案内を返し、本体と同じ名前のイメージをビルドするワークツリーには Orca の準備の処理を走らせてから立ち上げ、立ち上げたアプリのコンテナ・ボリューム・本体と共有しないビルドしたイメージを消して作業フォルダのワークツリーを畳む' },
+        auto: { type: 'boolean', description: '自動レビューの登録から呼ぶときだけ true。レビュー依頼が来ている PR を選んで切り替え、失敗・警告を Orca の bot に知らせ、PR への投稿の案内を返し、本体と同じ名前のイメージをビルドするワークツリーには Orca の準備の処理を走らせてから立ち上げ、立ち上げたアプリのコンテナ・ボリューム・本体と共有しないビルドしたイメージを消して作業フォルダのワークツリーを畳む' },
         authors: { type: 'string', description: 'auto のときだけ使う。カンマ区切りの GitHub の login で、この人たちが作った PR だけを選ぶ' },
         exclude_authors: { type: 'string', description: 'auto のときだけ使う。カンマ区切りの GitHub の login で、この人たちが作った PR を選ばない' },
         stop: { type: 'boolean', description: 'true で、裏で走っている deep-review を止める（ほかの引数は見ない）' },

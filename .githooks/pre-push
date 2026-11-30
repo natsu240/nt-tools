@@ -36,7 +36,15 @@ if command -v orca >/dev/null; then
   for orca_dir in plugins/*/.orca-plugins/*/; do
     [ -f "$orca_dir/orca-plugin.json" ] || continue
     orca plugin validate "$orca_dir" --json >/dev/null
-    orca plugin test "$orca_dir"
+    # WSL に入る Orca の CLI はテスト用の部品（orca-test-register.mjs）を持たず、どのプラグインでも読み込みで落ちる。
+    if ! orca_out="$(orca plugin test "$orca_dir" 2>&1)"; then
+      if grep -q "Cannot find module '.*/orca-test-register.mjs'" <<<"$orca_out"; then
+        echo "この Orca の CLI はテスト用の部品を持たないので、Orca プラグインのテストを飛ばす: $orca_dir" >&2
+        continue
+      fi
+      printf '%s\n' "$orca_out"
+      exit 1
+    fi
   done
 fi
 

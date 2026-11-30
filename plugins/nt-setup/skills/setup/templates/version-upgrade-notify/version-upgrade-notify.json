@@ -1,3 +1,3 @@
 {
-  "discord_webhook_url": "__DISCORD_WEBHOOK_URL__"
+  "notify_bot": "__NOTIFY_BOT_NAME__"
 }
