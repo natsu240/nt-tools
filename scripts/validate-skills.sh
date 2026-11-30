@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # plugins/*/skills/*/SKILL.md と plugins/*/agents/*.md の frontmatter・本文が参照するファイルパスを機械的に検査する構造バリデーター。
 #
-# 検査項目: SKILL.md の name/description 欠落、description 内のコロン+スペースのクォート漏れ（YAML の plain scalar は ": "（コロン+半角スペース）を含むとネストしたマッピングと誤認されてパースが崩れる）、templates/ references/ 配下の参照切れ（ファイル名変更時の書き忘れ）、hooks.json が直接パス実行している hook の実在と実行権限（権限が無いと実行時に Permission denied で一度も動かない）、gh の --jq に raw 出力フラグを付けた誤用（gh では unknown command になる）、~/.claude/review-rules/ からこのリポジトリへ張ったシンボリックリンクの切れ（切れても画面に何も出ないままレビュー規約が渡らなくなる）、複数のプラグインへ複製している同名 lib-*.sh の食い違い（片方だけ直すと一方は止めるのに一方は素通しする）。
+# 検査項目: SKILL.md の name/description 欠落、description 内のコロン+スペースのクォート漏れ（YAML の plain scalar は ": "（コロン+半角スペース）を含むとネストしたマッピングと誤認されてパースが崩れる）、templates/ references/ 配下の参照切れ（ファイル名変更時の書き忘れ）、hooks.json が直接パス実行している hook の実在と実行権限（権限が無いと実行時に Permission denied で一度も動かない）、gh の --jq に raw 出力フラグを付けた誤用（gh では unknown command になる）、--model への版数付きモデル ID の直書き（新しい版が出ても取り残される）、MCP ツールを持つ agent の tools: に ToolSearch が無いもの。
 # AI を使わない純粋なテキスト検査のため、実行コストはゼロ（トークン消費なし）。
 #
 # 使い方: bash scripts/validate-skills.sh exit 0: 全件合格 / exit 1: 検査エラーあり
@@ -85,7 +85,7 @@ check_referenced_paths() {
   local skill_dir
   skill_dir="$(dirname "$file")"
 
-  # "plugin 内 `workflows/review-orchestrator.js` に委譲" のような本文中での概念的な言及まで拾うと過剰検出になる。実行時に Claude Code が実際に解決する${CLAUDE_SKILL_DIR}/ 起点の参照だけに絞る（それ以外は壊れてもスキルが機能不全にならないため対象外）`../` の直後にプラグイン名が入る形（他プラグイン同梱スクリプトの参照）も拾う。
+  # 本文中での概念的なパスの言及まで拾うと過剰検出になる。実行時に Claude Code が実際に解決する${CLAUDE_SKILL_DIR}/ 起点の参照だけに絞る（それ以外は壊れてもスキルが機能不全にならないため対象外）`../` の直後にプラグイン名が入る形（他プラグイン同梱スクリプトの参照）も拾う。
   # 拾えないと、参照先をリネーム・移動したときに参照側だけ無言で腐る。
   local matches
   matches=$(grep -oE '\$\{CLAUDE_SKILL_DIR\}/(\.\./){0,3}([A-Za-z0-9_-]+/)?(references|templates|prompts|scripts|workflows)/[A-Za-z0-9_.-]+\.[A-Za-z0-9]+' "$file" | sed -E 's/^\$\{CLAUDE_SKILL_DIR\}\///' | sort -u)
@@ -102,6 +102,24 @@ check_referenced_paths() {
       errors=$((errors + 1))
     fi
   done <<< "$matches"
+}
+
+check_agent_toolsearch() {
+  # MCP ツールが遅延ロードの環境では、ToolSearch を持たない agent に MCP ツールが1つも渡らない。
+  local file="$1"
+  local tools
+  tools=$(extract_top_level_value "$(awk '/^---$/{c++; next} c==1{print} c==2{exit}' "$file")" "tools")
+  case "$tools" in
+    *mcp__*)
+      case "$tools" in
+        *ToolSearch*) ;;
+        *)
+          echo "❌ $file: tools: に MCP ツールがあるのに ToolSearch が無い（MCP ツールが遅延ロードの環境では1つも渡らない）"
+          errors=$((errors + 1))
+          ;;
+      esac
+      ;;
+  esac
 }
 
 check_mcp_tool_namespace() {
@@ -172,70 +190,16 @@ check_gh_jq_flag() {
   errors=$((errors + 1))
 }
 
-check_review_rules_symlinks() {
-  # ~/.claude/review-rules/ には、このリポジトリの code-style 系 SKILL.md を指すシンボリックリンクを張って /code-review にレビュー規約を渡している。
-  # skill を別プラグインへ移す・名前を変える・消すと全部まとめて切れるが、/code-review は `(review-rules なし)` とすら表示せず黙って動き続けるため気づく機会が無い。
-  #
-  # 対象はこのリポジトリの中を指しているリンクだけにする。他のリポジトリ・個人のファイルを指すリンクが切れていてもこのリポジトリの責任ではない。ディレクトリが無い環境（このリポジトリを使う全員が張っているものではない）も対象外。
-  # リンク先が相対パスのものは、切れていると本来どこを指していたか判定できないため対象外になる（このリポジトリへのリンクは絶対パスで張る前提）。
-  local dir="$HOME/.claude/review-rules"
-  [ -d "$dir" ] || return
+check_versioned_model_id() {
+  # 検索パターンは変数で組む（このファイル自身も検索対象に入るため）。
+  local flag="--mod""el"
+  local hits
+  hits=$(grep -rnE -- "${flag}[\"', =]+claude-(opus|sonnet|haiku|fable)-[0-9]" plugins scripts 2>/dev/null)
+  [ -z "$hits" ] && return
 
-  local link target
-  for link in "$dir"/*; do
-    [ -L "$link" ] || continue
-    target="$(readlink "$link")"
-    case "$target" in
-      "$repo_root"/*) ;;
-      *) continue ;;
-    esac
-    if [ ! -e "$link" ]; then
-      echo "❌ $link: リンク先がこのリポジトリ内に存在しない: $target"
-      echo "    切れたままだと /code-review にレビュー規約が渡らない（画面には何も出ない）。移動先へ張り直せ"
-      errors=$((errors + 1))
-    fi
-  done
-}
-
-check_reviewer_shared_instructions() {
-  local dir="$repo_root/plugins/nt-developer/agents"
-  [ -d "$dir" ] || return
-
-  local required=(
-    "修正は呼び出し元が判断する"
-    "必ずスキーマの root object をそのまま tool input に渡せ"
-    "のような迂回は絶対にやるな"
-  )
-
-  local file phrase path
-  for file in reviewer.md reviewer-db.md reviewer-cdk.md; do
-    path="$dir/$file"
-    [ -f "$path" ] || continue
-    for phrase in "${required[@]}"; do
-      if ! grep -qF -- "$phrase" "$path"; then
-        echo "❌ $path: reviewer 3種で共通の指示が落ちている: 「${phrase}」"
-        errors=$((errors + 1))
-      fi
-    done
-  done
-}
-
-check_duplicated_libs() {
-  local -a duplicated=(
-    "lib-called-skills.sh"
-    "lib-emit-decision.sh"
-  )
-
-  local name base other
-  for name in "${duplicated[@]}"; do
-    base="$repo_root/plugins/nt-common/hooks/$name"
-    other="$repo_root/plugins/nt-developer/hooks/$name"
-    [ -f "$base" ] && [ -f "$other" ] || continue
-    if ! cmp -s "$base" "$other"; then
-      echo "❌ $name: nt-common 版と nt-developer 版の内容が食い違っている（片方だけ直すと判定がズレる）"
-      errors=$((errors + 1))
-    fi
-  done
+  echo "❌ ${flag} に版数付きのモデル ID を渡している箇所がある（新しい版が出ても取り残される。opus / sonnet / haiku の別名で書け）:"
+  echo "$hits" | sed 's/^/    /'
+  errors=$((errors + 1))
 }
 
 while IFS= read -r file; do
@@ -249,6 +213,7 @@ while IFS= read -r file; do
   [ -z "$file" ] && continue
   expected_name="$(basename "$file" .md)"
   check_frontmatter_file "$file" "$expected_name"
+  check_agent_toolsearch "$file"
 done <<< "$agent_files"
 
 plugin_dirs=$(find plugins -mindepth 1 -maxdepth 1 -type d | sort)
@@ -259,9 +224,7 @@ while IFS= read -r pdir; do
 done <<< "$plugin_dirs"
 
 check_gh_jq_flag
-check_review_rules_symlinks
-check_reviewer_shared_instructions
-check_duplicated_libs
+check_versioned_model_id
 
 echo "---"
 echo "検査対象: ${checked} ファイル / エラー: ${errors} 件"

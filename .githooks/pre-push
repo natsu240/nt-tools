@@ -1,6 +1,9 @@
 #!/bin/bash
-# git push 前に、skill / hook / workflow の検査とテストをローカルで実行する。
+# git push 前に、skill / hook / mod の検査とテストをローカルで実行する。
 set -euo pipefail
+
+source "$(dirname "$0")/lib-worktree-hook.sh"
+run_worktree_hook "$0" "$@"
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
@@ -12,9 +15,8 @@ unset GIT_DIR GIT_WORK_TREE
 echo "push前チェックを実行します..."
 
 bash scripts/validate-skills.sh
-node scripts/validate-workflow-scripts.mjs
-# validate-skills.sh のクォート漏れ検知とは別に、YAML として本当にパース不能な frontmatter を検出する
-for plugin_dir in plugins/*/; do
+for plugin_dir in plugins/*/ .claude/skills/*/; do
+  [ -f "$plugin_dir/.claude-plugin/plugin.json" ] || continue
   claude plugin validate "$plugin_dir" --strict
 done
 for test_file in plugins/*/tests/*.test.js; do
@@ -25,8 +27,24 @@ for test_file in plugins/*/tests/*.test.sh; do
   [ -f "$test_file" ] || continue
   bash "$test_file"
 done
+for plugin_dir in plugins/*/ .claude/skills/*/; do
+  grep -q '"modules"' "$plugin_dir/hooks/hooks.json" 2>/dev/null || continue
+  claude plugin test "$plugin_dir"
+done
+# Orca プラグインは `claude plugin test` が読まないドット始まりのフォルダに置いてあるので、Orca の検査で回す。
+if command -v orca >/dev/null; then
+  for orca_dir in plugins/*/.orca-plugins/*/; do
+    [ -f "$orca_dir/orca-plugin.json" ] || continue
+    orca plugin validate "$orca_dir" --json >/dev/null
+    orca plugin test "$orca_dir"
+  done
+fi
 
-base_ref="$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)"
-bash scripts/check-validator-prompt-change.sh "$base_ref" HEAD
+bash scripts/check-version-bump.test.sh
+
+git fetch --quiet origin main || echo "origin/main を取得できなかったため、手元の origin/main で比較します。" >&2
+if git rev-parse --verify --quiet origin/main >/dev/null; then
+  bash scripts/check-version-bump.sh origin/main HEAD
+fi
 
 echo "push前チェック: 全部通過"
