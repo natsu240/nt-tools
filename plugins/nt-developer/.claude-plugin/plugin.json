@@ -1,7 +1,7 @@
 {
   "name": "nt-developer",
-  "description": "エンジニアの開発ワークフロー全般をまとめた plugin。Git・コードレビュー・コードスタイル規約・実装計画管理等を提供する。",
-  "version": "2.1.1",
+  "description": "開発ワークフロー全般をまとめた plugin。Git・コードレビュー（deep-review）・コードスタイル規約・実装計画管理・Web調査・ブラウザ操作・Mac アプリの画面操作・トークン消費分析・過去の会話の検索・ステータスライン・MCP サーバー設定・出力スタイル等を提供する。",
+  "version": "1.0.0",
   "author": {
     "name": "natsu240"
   },
@@ -12,6 +12,10 @@
     "code-style",
     "guardrails",
     "workflow",
-    "plan-doc"
-  ]
+    "plan-doc",
+    "otel",
+    "research",
+    "browser-operation"
+  ],
+  "types": "./types/index.d.ts"
 }

@@ -1,131 +1,126 @@
 # nt-tools
 
-Claude Code 向けのスキルを集約したプラグインマーケットプレイスです。用途に応じて3つのプラグインで構成されています。
+Claude Code 向けのプラグインマーケットプレイスです。
 
-※各スキルの詳細な仕様は各スキルの `SKILL.md` を、hook の挙動は各スクリプト冒頭のコメントを参照してください。
+各 skill の仕様は `SKILL.md`、hook の挙動は `hooks/` 配下の各フォルダの `register.ts` にあります。
 
 ---
 
 ## プラグイン一覧
 
-| プラグイン | 対象者 | 概要 |
-|---|---|---|
-| **nt-common** | 共通 | 領域を問わず使う共有スキル、MCP サーバー設定、出力スタイル |
-| **nt-developer** | 開発作業 | 開発ワークフロー支援スキルおよび事故防止 hook |
-| **nt-setup** | 共通 | 各種セットアップの自動化 |
+| プラグイン | 役割 |
+|---|---|
+| **nt-developer** | 開発ワークフローの skill・hook・MCP・出力スタイル |
+| **nt-setup** | 定期ジョブのセットアップ（`nt-developer` が必要） |
 
-※ `nt-developer` および `nt-setup` の利用には **`nt-common` が必須** です。
 
 ---
 
-## インストール手順
-
-### 1. 診断コマンドによる自動提案（推奨）
-
-最初に `nt-setup` のみを導入し、診断コマンドを実行して必要なスキルを選択・インストールしてください。
+## インストール
 
 ```bash
-claude plugin marketplace add natsu240/nt-tools
-claude plugin install nt-setup@nt-tools
+claude plugin install <プラグイン名> --marketplace natsu240/nt-tools
 ```
 
-Claude Code のセッション内で `/setup-and-checkup` を実行すると、現在の役割や作業履歴を解析し、最適な設定と必要なプラグインを提案します。
+`nt-setup` を入れて `/setup-and-checkup` を実行すると、必要なプラグインと設定を提案します。プラグインを入れずに試すなら、次の依頼文を Claude Code に貼ってください。
 
-### 2. 手動で個別にインストールする場合
-
-```bash
-claude plugin marketplace add natsu240/nt-tools
-claude plugin install <プラグイン名>@nt-tools
+```text
+https://github.com/natsu240/nt-tools/blob/main/plugins/nt-setup/skills/setup-and-checkup/SKILL.md をやって。プライベートリポジトリなので WebFetch では読めず、gh api で読む。先に gh が使えて GitHub にログイン済みかを確かめ、使えなければ gh を使うよう勧めて、使うと答えたら導入とログインまで進めてから読んで。
 ```
 
-- コードを書かない用途で使う場合： `nt-common` のみのインストールで十分です。
-- スコープ選択： 対話画面でスコープを問われた場合は、全プロジェクトに適用される `Install for you (user scope)` を選択してください。
+## 初期設定
 
-## インストール後の初期設定
+### MCP サーバー (nt-developer)
 
-### 1. MCP サーバーの設定 (nt-common)
-
-`nt-common` には `.mcp.json` が同梱されているため、手動での `claude mcp add` は不要です。
-
-| MCP サーバー | 用途 | 必要な事前準備 |
+| MCP サーバー | 役割 | 事前準備 |
 |---|---|---|
-| google-workspace | GoogleWorkSpaceツールの操作 | 自身の OAuth 情報を環境変数（`GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`）としてシェルの設定ファイルに設定 |
+| google-workspace | Google Workspace の操作 | `GOOGLE_OAUTH_CLIENT_ID`・`GOOGLE_OAUTH_CLIENT_SECRET` を環境変数に設定 |
 
-※ 過去に user scope で同名の MCP を登録している場合は、競合を防ぐため `claude mcp remove <name> -s user` で削除してください。
+### ブラウザ操作 (nt-developer)
 
-### 2. 日本語出力スタイルの適用 (nt-common)
+Orca と Google Chrome（または Chromium）を入れてください。
 
-全プロジェクトで標準の「日本語」出力スタイルを適用するには、`~/.claude/settings.json`（ユーザー共通設定）に以下の記述を追加します。
+### 日本語出力スタイル (nt-developer)
+
+`~/.claude/settings.json` に次を足すと、全プロジェクトで日本語の出力スタイルになります。
 
 ```json
 {
-  "outputStyle": "nt-common:日本語"
+  "outputStyle": "nt-developer:日本語"
 }
-```
-
-※ `/config` から設定した場合は、現在開いているプロジェクト（`.claude/settings.local.json`）にのみ適用されます。
-
-### 3. project_notes/ を Git の管理対象から外す
-
-最初に使い始めるときに、`~/.config/git/ignore` に以下の1行を追加してください。全リポジトリで `project_notes/` が Git の管理対象から外れます。
-
-```
-**/project_notes/
 ```
 
 ## プロジェクト側の設定ファイル
 
-必要に応じて、対象プロジェクトの直下の `project_notes/` に以下の設定ファイルを配置します。ワークツリーで作業する場合も、本体のチェックアウト側に置いたものが参照されます。ファイルが存在しない場合は自動的に判定がスキップされます。
+対象リポジトリの本体のチェックアウト直下に置きます。コミットしないものは `~/.config/git/ignore` に `**/CLAUDE.local.md`・`**/claude.local.json`・`**/.claude/rules/local-*.md` を足して除外してください。
 
-| 設定ファイル | 参照するもの | 説明 |
-|---|---|---|
-| `project_notes/git.md` | `git-rules` | base ブランチ・ワークツリーを使うか・ブランチ名の決まり |
-| `project_notes/deploy.md` | `/deploy-watch` | デプロイ監視の方法 |
-| `project_notes/automation.md` | `gate-branch-op-approval.sh` / `deny-session-split.sh` | マージ確認・セッション分割を省くマーカー行（`claude-merge-approval: skip` / `claude-session-split: skip`） |
-| `project_notes/environment.md` | 全般 | 環境 URL、ログイン手順、テストデータなどの暗黙知 |
-| `project_notes/aws-sources.md` | `/prod-log-triage` | AWS profile 名の設定 |
-| `project_notes/legacy-source.md` | `/code-review` | 移行元コードのローカル絶対パスと構造の説明 |
-| `project_notes/comment-guard.json` | `gate-comment-reference.sh` | コメント出典チェックの除外パス・追加パターン |
-| `project_notes/review-rules/*.md` | `/code-review` | リポジトリ固有のコードレビュー規約 |
-| `project_notes/browser-operation-rules.md` | `/browser-operation` | ブラウザ操作の規約（起点 URL、ログイン運用、テストデータ、スクリーンショットの扱い） |
+| 設定ファイル | 役割 |
+|---|---|
+| `CLAUDE.local.md` | 毎回守る短い個人ルール |
+| `claude.local.json` | mod が読む値（下の表） |
+| `.claude/rules/local-*.md` | 特定のファイルを触るときだけ守る個人ルール |
+| `docs/SPEC_LINKS.md` | 仕様書の URL 一覧 |
+
+`claude.local.json` のキー:
+
+| キー | 役割 |
+|---|---|
+| `skipConfirm` | 工程ごとのセッション分離を省く |
+| `plan` | 計画の置き場（`location`: `issue` か `plans`） |
+| `worktree` | ワークツリーとブランチの作り方 |
+| `branchCleanup` | マージ後に消すブランチ |
+| `merge` | Approve を待たない admin マージ |
+| `pr` | PR のレビュワーと本文の確認 |
+| `deploy` | マージ後のデプロイの監視 |
+| `aws` | 環境ごとの AWS profile |
+| `commentGuard` | コメント出典チェックの除外 |
+| `specSources` | コードレビューが読む仕様書 |
+| `autoReview` | 自動レビュー・返信・マージで触らない base と、本文なしで Approve する head→base |
+| `legacySource` | 移行元コードの場所 |
+| `browser` | 画面操作の URL とログイン（`sh -c` の文字列に `{user}` を埋め込むな） |
 
 <details>
-<summary>aws-sources.md のテンプレート</summary>
+<summary>claude.local.json のテンプレート</summary>
 
-# AWS 接続情報
-
-## AWS Profile
-
-| 環境 | profile 名 |
-|---|---|
-| 本番 | `your-profile-prd` |
-| 検証 | `your-profile-dev` |
-
-コマンドは `aws --profile <profile> logs ...` の形で実行してください。profile 指定は必須です。
+```json
+{
+  "skipConfirm": { "sessionSplit": false },
+  "plan": { "location": "issue" },
+  "worktree": {
+    "enforce": true,
+    "baseBranch": "main",
+    "name": "issue-<番号>",
+    "labelRules": [
+      { "prefix": "hotfix-", "name": "hotfix-yourname-<名前>", "baseBranch": "origin/staging" },
+      { "name": "<版>-yourname-<名前>", "baseBranch": "origin/<版>" }
+    ],
+    "versionBranch": { "pattern": "^dev-(\\d+)\\.(\\d+)\\.(\\d+)$", "releaseBranch": "master" }
+  },
+  "branchCleanup": { "deletePatterns": ["^dev-\\d+\\.\\d+\\.\\d+-[a-z]+-[a-z0-9-]+$", "^hotfix-[a-z]+-[a-z0-9-]+$"] },
+  "merge": { "admin": false },
+  "pr": { "noReviewer": false, "confirmBody": false },
+  "deploy": { "workflow": "deploy.yml", "watch": "gh run watch <run-id> --exit-status", "duration": "20〜30分" },
+  "aws": { "profiles": { "prd": "your-profile-prd", "dev": "your-profile-dev" } },
+  "commentGuard": { "excludePaths": ["**/validationRules.ts"], "extraPatterns": ["V-[0-9]+"] },
+  "specSources": {
+    "documents": [{ "name": "仕様書", "url": "https://github.com/<owner>/<repo>/blob/main/docs/spec.md", "role": "ページごとの仕様" }]
+  },
+  "autoReview": { "ignoreBases": ["^master$"], "approveOnly": [{ "head": "^staging$", "base": "^develop$" }] },
+  "legacySource": { "path": "/path/to/legacy", "structure": "- `src/` — 画面ごとの処理" },
+  "browser": { "url": "html/.env の APP_URL", "login": { "repo": "<リポジトリのルート>", "service": "app", "guard": "web", "user": "<ユーザー>", "url": "<URL>", "form": { "url": "<Laravel 以外のログイン画面の URL>", "fields": { "<入力欄の CSS セレクタ>": "<値>" }, "submit": "<送信ボタンの CSS セレクタ>" }, "command": ["go", "run", "./cmd/batch", "dev-session", "{user}"] } }
+}
+```
 
 </details>
 
 ## 運用・メンテナンス
 
-### 自動更新の有効化
+| コマンド | 役割 |
+|---|---|
+| `/setup` | 定期ジョブ（自動更新・掃除など）のセットアップ |
+| `/reload-plugins` | 更新したプラグインを再起動せずに反映 |
 
-`nt-setup` インストール後、以下を実行して定期自動更新を有効にしてください。
-
-```bash
-/setup-plugin-auto-update
-```
-
-更新実行後、セッションを再起動せずに反映したい場合は `/reload-plugins`（MCP 構成変更時は `/reload-plugins --force`）を実行します。
-
-※ WSL では `C:\Users\<ユーザー名>\.wslconfig` の `[general]` に `instanceIdleTimeout=-1` を書いてください（無いと WSL ごと止まり定期実行が動きません）。
-
-### 優先順位についての注意
-
-- ローカルスキルの優先： `~/.claude/skills/` や `.claude/skills/` に同名のスキルが存在する場合、ローカル側が優先されます。
-- 開発ルール： このリポジトリ自体の開発・PR 作成手順については CLAUDE.md を参照してください。
-
-## ライセンス
-
-MIT License（[LICENSE](./LICENSE) を参照）
+- 同名のスキルが `~/.claude/skills/`・`.claude/skills/` にあれば、そちらが優先されます。
+- このリポジトリ自体の開発手順は CLAUDE.md にあります。
 
 注意： 本リポジトリは natsu240 が個人で管理しているものです。

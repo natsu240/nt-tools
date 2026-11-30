@@ -2,6 +2,9 @@
 # plugins/ 配下を触ったコミットで plugin.json の version 更新を忘れる事故を機械的に防ぐ（上げる桁のルールは CLAUDE.md にある）。
 set -euo pipefail
 
+source "$(dirname "$0")/lib-worktree-hook.sh"
+run_worktree_hook "$0" "$@"
+
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
@@ -20,9 +23,20 @@ fi
 
 missing=0
 
+# version は PR で1回だけ上げるので、ブランチが base から上げ済みのプラグインは検査しない。
+base_commit="$(git merge-base HEAD "$(git symbolic-ref -q --short refs/remotes/origin/HEAD || echo origin/main)" 2>/dev/null || true)"
+
+version_line() {
+  git show "$1:$2" 2>/dev/null | grep -E '^[[:space:]]*"version"' || true
+}
+
 while IFS= read -r plugin; do
   [ -z "$plugin" ] && continue
   plugin_json="plugins/$plugin/.claude-plugin/plugin.json"
+
+  if [ -n "$base_commit" ] && [ "$(version_line "$base_commit" "$plugin_json")" != "$(version_line HEAD "$plugin_json")" ]; then
+    continue
+  fi
 
   if ! echo "$staged_files" | grep -qF "$plugin_json"; then
     echo "エラー: plugins/$plugin/ を変更していますが $plugin_json がステージされていません（version 更新を忘れていませんか）" >&2

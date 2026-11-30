@@ -1,0 +1,174 @@
+import type { EngineInterface } from 'claude-code'
+import { bashDenial } from '../guard-bash/register'
+import { unreferencedAttachments, unreferencedMessage } from '../shell/attach'
+import { shellQuote } from '../shell/command'
+import { announceFixes } from '../shell/fixes'
+import { advanceIssueStatus } from '../shell/issue-status'
+import { addPeriods } from '../shell/period'
+import { gh, git, pause } from '../shell/process'
+import { issueOf } from '../shell/repo'
+
+export type CreateInput = {
+  title?: string
+  body?: string
+  base?: string
+  head?: string
+  draft?: boolean
+  reviewers?: string[]
+  labels?: string[]
+  /** '<パス>#<説明>'。本文の ![説明](<パス>) と同じパスにする。 */
+  attach?: string[]
+  /** PR の Development 欄へ紐付ける Issue の番号。 */
+  issues?: number[]
+}
+
+const LINK_ATTEMPTS = 3
+const LINK_RETRY_SECONDS = 3
+
+/** PR・Issue の node ID と、取れなかったときの理由。 */
+async function nodeId($: EngineInterface, root: string, kind: 'pr' | 'issue', n: number): Promise<{ id: string; reason: string }> {
+  const r = await gh($, root, [kind, 'view', String(n), '--json', 'id', '-q', '.id'], 30_000)
+  return { id: r.stdout.trim(), reason: `${kind === 'pr' ? 'PR' : 'Issue'} の ID を取れなかった: ${r.stderr.trim() || `終了コード ${r.exitCode}`}` }
+}
+
+/** Issue を PR の Development 欄へ1件紐付ける。失敗したら間を空けてやり直し、最後まで失敗したら理由を返す。 */
+async function linkIssue($: EngineInterface, root: string, pr: number, n: number): Promise<string | undefined> {
+  const mutation = 'mutation($issue: ID!, $pr: ID!) { addCloseIssueReferences(input: {issueId: $issue, pullRequestIds: [$pr]}) { clientMutationId } }'
+  let reason = ''
+  for (let attempt = 1; attempt <= LINK_ATTEMPTS; attempt++) {
+    if (attempt > 1) await pause($, LINK_RETRY_SECONDS)
+    const prId = await nodeId($, root, 'pr', pr)
+    const issueId = await nodeId($, root, 'issue', n)
+    if (prId.id === '' || issueId.id === '') {
+      reason = prId.id === '' ? prId.reason : issueId.reason
+      continue
+    }
+    const r = await gh($, root, ['api', 'graphql', '-f', `query=${mutation}`, '-f', `issue=${issueId.id}`, '-f', `pr=${prId.id}`], 30_000)
+    if (r.ok) return undefined
+    reason = r.stderr.trim() || `終了コード ${r.exitCode}`
+  }
+  return reason
+}
+
+/** 紐付けられなかった Issue の知らせ。ブランチの Issue（own）はマージ後の後始末が閉じるので、Claude を止めない。 */
+function linkFailureNote(failed: readonly { n: number; reason: string }[], own: number | undefined): string {
+  const others = failed.filter(f => f.n !== own).map(f => `#${f.n}`)
+  const lines = [`Issue を PR に紐付けられなかった（${failed.map(f => `#${f.n}: ${f.reason}`).join('、')}）。`]
+  if (others.length < failed.length) lines.push(`#${own} はマージ後の後始末がブランチから引いて閉じる。`)
+  if (others.length > 0) lines.push(`${others.join(' ')} はブランチから引けないので、マージ後に gh issue close で閉じろ。`)
+  return lines.join('')
+}
+
+/** 本文の「対象チケット」節に、まだ載っていない Issue の行を入れる。節が `なし…` の1行だけなら置き換え、節が無ければ本文の末尾に足す。 */
+export function withTickets(body: string, tickets: readonly { n: number; line: string }[]): string {
+  const lines = body.split('\n')
+  const start = lines.findIndex(l => /^##[ \t]+対象チケット[ \t]*$/.test(l))
+  if (start === -1) {
+    if (tickets.length === 0) return body
+    return `${body.trimEnd()}\n\n## 対象チケット\n\n${tickets.map(t => t.line).join('\n')}\n`
+  }
+
+  const nextHeading = lines.findIndex((l, i) => i > start && /^##[ \t]/.test(l))
+  const end = nextHeading === -1 ? lines.length : nextHeading
+  const section = lines.slice(start + 1, end)
+  const listed = section.join('\n')
+  const missing = tickets.filter(t => !new RegExp(`(?:#|/issues/)${t.n}(?![0-9])`).test(listed))
+  if (missing.length === 0) return body
+
+  const content = section.filter(l => l.trim() !== '')
+  const kept = content.length === 1 && /^\s*(?:-\s*)?なし/.test(content[0] ?? '') ? [] : content
+  const trailing = end < lines.length ? [''] : []
+  return [...lines.slice(0, start + 1), '', ...kept, ...missing.map(t => t.line), ...trailing, ...lines.slice(end)].join('\n')
+}
+
+/** 対象チケット節に載せる Issue の行。タイトルか URL を引けなければ undefined。 */
+async function ticketLine($: EngineInterface, root: string, n: number): Promise<string | undefined> {
+  const r = await gh($, root, ['issue', 'view', String(n), '--json', 'title,url'], 30_000)
+  if (!r.ok) return undefined
+
+  try {
+    const issue = JSON.parse(r.stdout) as { title?: unknown; url?: unknown }
+    if (typeof issue.title !== 'string' || typeof issue.url !== 'string') return undefined
+    return `- [#${n} ${issue.title}](${issue.url})`
+  } catch {
+    return undefined
+  }
+}
+
+/** ブランチの Issue と issues の Issue を、本文の「対象チケット」節に入れる。 */
+async function addTickets($: EngineInterface, root: string, body: string, numbers: readonly number[]): Promise<string> {
+  const tickets: { n: number; line: string }[] = []
+  for (const n of new Set(numbers)) {
+    const line = await ticketLine($, root, n)
+    if (line !== undefined) tickets.push({ n, line })
+  }
+  return withTickets(body, tickets)
+}
+
+/** gh pr create に渡す引数。 */
+function createArgs(input: CreateInput, bodyFile: string): string[] {
+  return [
+    'pr',
+    'create',
+    '--base',
+    input.base ?? '',
+    '--title',
+    input.title ?? '',
+    '--body-file',
+    bodyFile,
+    '--assignee',
+    '@me',
+    ...(input.head ? ['--head', input.head] : []),
+    ...(input.draft ? ['--draft'] : []),
+    ...(input.reviewers ?? []).flatMap(r => ['--reviewer', r]),
+    ...(input.labels ?? []).flatMap(l => ['--label', l]),
+    ...(input.attach ?? []).flatMap(a => ['--attach', a]),
+  ]
+}
+
+/**
+ * push して PR を作り、Issue を紐付けてレビュー中の状態へ進める。PR の番号と知らせる文を返す。
+ *
+ * mod から呼ぶ gh には Bash の検査が効かないので、作る前に同じ意味のコマンドで検査を当てる（本文の禁止表現・他リポジトリの参照・reviewer の下書きの承認 等）。
+ */
+export async function createPr($: EngineInterface, root: string, input: CreateInput, agentId: string | undefined): Promise<{ pr?: number; message: string }> {
+  if (!input.title || !input.body || !input.base) return { message: 'title・body・base を渡せ' }
+  const home = (await $.env.get('HOME')) ?? ''
+  const bodyFile = `${home}/.claude/state/pr-create/${await $.clock.now()}.md`
+  const branch = input.head ?? (await git($, root, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim()
+  const own = await issueOf($, root, { branch })
+  const body = await addTickets($, root, input.body, [...(own === undefined ? [] : [own]), ...(input.issues ?? [])])
+  const periods = addPeriods('body', body)
+  const unreferenced = unreferencedAttachments(periods.text, input.attach ?? [])
+  if (unreferenced.length > 0) return { message: unreferencedMessage('PR', unreferenced) }
+  await $.fs.write(bodyFile, periods.text)
+  const args = createArgs(input, bodyFile)
+  const command = `gh ${args.map(a => (/^[A-Za-z0-9@:/._=-]+$/.test(a) ? a : shellQuote(a))).join(' ')}`
+  const denied = await bashDenial($, { command, ...(agentId === undefined ? {} : { agentId }) })
+  if (denied !== undefined) return { message: denied }
+
+  if (!input.head) {
+    const pushed = await git($, root, ['push', '-u', 'origin', branch])
+    if (!pushed.ok) return { message: `push できなかった:\n${pushed.stderr}` }
+  }
+  const created = await gh($, root, args, 120_000)
+  const url = /https?:\/\/\S+\/pull\/([0-9]+)/.exec(`${created.stdout}\n${created.stderr}`)
+  if (!created.ok && url === null) return { message: `PR を作れなかった:\n${created.stderr || created.stdout}` }
+  const notes = [url ? `PR を作った: ${url[0]}` : 'PR を作った']
+  const fixed = announceFixes($, 'PR', periods.fixes)
+  if (fixed !== undefined) notes.push(fixed)
+  if (!created.ok) notes.push(`添付の一部が失敗した（PR は作られた）。失敗した分だけ gh pr edit で --attach を付け直せ:\n${created.stderr}`)
+  const pr = url ? Number(url[1]) : undefined
+  if (pr === undefined) return { message: notes.join('\n') }
+  const failed: { n: number; reason: string }[] = []
+  for (const n of input.issues ?? []) {
+    const reason = await linkIssue($, root, pr, n)
+    if (reason !== undefined) failed.push({ n, reason })
+  }
+  if (failed.length > 0) notes.push(linkFailureNote(failed, own))
+  for (const n of new Set([...(input.issues ?? []), ...(own === undefined ? [] : [own])])) {
+    const advanced = await advanceIssueStatus($, root, n, 'review')
+    if (advanced !== undefined) notes.push(`Issue #${n} の状態を ${advanced} にした`)
+  }
+  return { pr, message: notes.join('\n') }
+}
